@@ -22,3 +22,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Built locally from deploy/Dockerfile.vroom and pinned in deploy/engines.json; no registry has it.
+      - dependency-name: "tournevia-vroom"

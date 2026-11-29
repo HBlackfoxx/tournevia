@@ -28,11 +28,10 @@ Sources: [S6, S9, S17–S19](docs/08-source-register.md).
 | CPython | 3.14 | PSF-2.0 |
 | FastAPI, pydantic, pydantic-core, pydantic-settings, SQLAlchemy, Alembic, Mako, anyio, h11, argon2-cffi, argon2-cffi-bindings, annotated-doc, annotated-types, typing-inspection | as locked in `backend/requirements.lock` | MIT |
 | Starlette, uvicorn, click, idna, MarkupSafe, python-dotenv, pycparser | as locked | BSD-3-Clause |
-| greenlet | as locked | MIT AND PSF-2.0 |
 | typing_extensions | as locked | PSF-2.0 |
 | cffi | as locked | MIT-0 |
 | tzdata, opentelemetry-api | as locked | Apache-2.0 |
-| **psycopg, psycopg-binary** | 3.3.6 | **LGPL-3.0-only**: used unmodified and loaded dynamically; its licence text ships in the image |
+| **psycopg, psycopg-binary** | 3.3.9 | **LGPL-3.0-only**: used unmodified and loaded dynamically; its licence text ships in the image |
 | VROOM | 1.14.0 (commit `1fd711bc`) | BSD-2-Clause, © 2016 Julien Coupey; its bundled cxxopts, polylineencoder and RapidJSON are MIT |
 | libstdc++, libgcc | Debian bookworm 12.2.0 | GPL-3.0 with the GCC Runtime Library Exception |
 | Debian base packages | `python:3.14-slim-bookworm`, pinned by digest | Various; each package's copyright file is in the image |

@@ -7,8 +7,9 @@ what an existing installation has to do.
 ## Unreleased
 
 - **Dependencies updated.** The image builds the frontend with Node 26 and runs
-  FastAPI 0.163.1 (Starlette 1.10.0), uvicorn 0.54.0, Alembic 1.20.1,
-  pydantic-settings 2.16.3 and React 19.3.1. FastAPI now installs `opentelemetry-api`
+  FastAPI 0.165.0 (Starlette 1.10.0), SQLAlchemy 2.1.9, pydantic 2.14.3,
+  psycopg 3.3.9, uvicorn 0.54.0, Alembic 1.20.1, pydantic-settings 2.16.3 and
+  React 19.3.1. FastAPI now installs `opentelemetry-api`
   (Apache-2.0); no OpenTelemetry SDK or exporter is installed.
 - `scripts/refresh_lock.py` rewrites `backend/requirements.lock` from
   `backend/requirements.txt`, a step that was done by hand before.
