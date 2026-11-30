@@ -44,4 +44,6 @@ def test_saved_plans_filter_on_the_server_and_carry_their_totals(database):
         assert [row['id'] for row in listed(search=external[first_orders[0]])] == [str(first)]
         assert [row['id'] for row in listed(search=str(second)[:8].upper())] == [str(second)]
         assert listed(search='NO-SUCH-DELIVERY') == []
+        # A search is text, not a pattern: "%" and "_" match no plan instead of every plan.
+        assert listed(search='%') == [] and listed(search='_' * 8) == [] and listed(search=str(first)[:4] + '%') == []
         assert client.get('/api/v1/plans', params={'service_date': str(inputs.service_date), 'search': 'x' * 101}).status_code == 422

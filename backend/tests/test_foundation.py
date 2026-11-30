@@ -107,17 +107,28 @@ def test_frontend_build_and_unknown_api_routes(settings):
 
 def test_pages_forbid_framing_and_foreign_scripts(settings, tmp_path):
     (settings.web_dist / 'index.html').write_text('<html>Built React entrypoint</html>')
-    plain = settings.model_copy(update={'map_style_url': 'http://tiles.internal:8080/style.json'})
-    for config, origin in [(settings, 'https:'), (plain, 'http://tiles.internal:8080')]:
+    plain = settings.model_copy(update={'map_style_url': 'http://tiles.internal:8080/style.json',
+                                        'map_origins': 'https://fonts.example https://*.tiles.example:8443'})
+    for config, origin in [(settings, 'https://tiles.openfreemap.org'),
+                           (plain, 'http://tiles.internal:8080 https://fonts.example https://*.tiles.example:8443')]:
         with TestClient(create_app(config), base_url='http://localhost:8000') as client:
             for path in ['/', '/api/v1/health']:
                 headers = client.get(path).headers
                 policy = headers['content-security-policy']
                 assert headers['x-frame-options'] == 'DENY' and headers['referrer-policy'] == 'no-referrer'
                 assert "script-src 'self';" in policy and "frame-ancestors 'none'" in policy
-                assert 'connect-src \'self\' https:' in policy and origin in policy.split('connect-src')[1]
+                # The page reaches its own origin and the map's hosts, never "any HTTPS host".
+                assert f"connect-src 'self' {origin};" in policy and f"img-src 'self' data: blob: {origin};" in policy
+                assert ' https: ' not in policy and ' https:;' not in policy and '*;' not in policy
             assert 'content-security-policy' not in client.get('/api/docs').headers
             assert client.get('/').headers['cache-control'] == 'no-cache'  # Upgrades reach browsers.
+
+
+@pytest.mark.parametrize('origins', ['https:', '*', "'unsafe-inline'", 'https://tiles.example/path',
+                                     'https://tiles.example; script-src *', 'ftp://tiles.example', 'https://user@tiles.example'])
+def test_map_origins_are_origins_and_nothing_else(origins):
+    with pytest.raises(ValueError, match='MAP_ORIGINS'):
+        Settings(_env_file=None, map_origins=origins)
 
 
 def test_shared_mode_serves_no_developer_docs_and_denies_browser_features(settings):

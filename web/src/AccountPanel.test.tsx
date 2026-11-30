@@ -45,12 +45,16 @@ it.each([false, true])('renames an existing user while preserving permissions; s
   fireEvent.change(await screen.findByLabelText('Display name for account'), {
     target: { value: 'Updated name' },
   });
+  fireEvent.change(screen.getByLabelText('Your password, to change account'), {
+    target: { value: 'my own passphrase' },
+  });
   fireEvent.click(screen.getByRole('button', { name: 'Save name for account' }));
   await waitFor(() => expect(fetch.mock.calls.some((c) => c[1].method === 'PUT')).toBe(true));
   expect(JSON.parse(fetch.mock.calls.find((c) => c[1].method === 'PUT')![1].body as string)).toEqual({
     display_name: 'Updated name',
     role: self ? 'admin' : 'planner',
     active: true,
+    current_password: 'my own passphrase',
   });
   if (self) {
     // Changing your own account revokes your sessions; sign in again to continue the same work.
@@ -192,12 +196,20 @@ it('lets an administrator set a new password for another user, but not for thems
   const field = screen.getByLabelText('New password for camille');
   expect(field).toHaveAttribute('minLength', '15');
   fireEvent.change(field, { target: { value: 'a long synthetic passphrase' } });
+  fireEvent.change(screen.getByLabelText('Your password, to change camille'), {
+    target: { value: 'my own passphrase' },
+  });
   fireEvent.click(screen.getByRole('button', { name: 'Set password for camille' }));
   expect(await screen.findByRole('status')).toHaveTextContent('New password set for camille');
   const call = fetch.mock.calls.find((c) => c[1]?.method === 'POST')!;
   expect(call[0]).toBe('/api/v1/users/user-b/password');
-  expect(JSON.parse(call[1]!.body as string)).toEqual({ new_password: 'a long synthetic passphrase' });
+  expect(JSON.parse(call[1]!.body as string)).toEqual({
+    new_password: 'a long synthetic passphrase',
+    current_password: 'my own passphrase',
+  });
   expect(screen.getByLabelText('New password for camille')).toHaveValue('');
+  // The administrator's password is used once, then typed again for the next change.
+  expect(screen.getByLabelText('Your password, to change camille')).toHaveValue('');
 });
 
 it('asks before changing a role, since it signs that user out, and changes nothing when kept', async () => {
@@ -222,6 +234,9 @@ it('asks before changing a role, since it signs that user out, and changes nothi
   fireEvent.click(screen.getByRole('button', { name: 'Manage users' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Edit user camille' }));
   const role = screen.getByLabelText('Role for camille');
+  fireEvent.change(screen.getByLabelText('Your password, to change camille'), {
+    target: { value: 'my own passphrase' },
+  });
   fireEvent.change(role, { target: { value: 'admin' } });
   await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
   expect(answer.mock.calls[0][0]).toContain('Make camille an administrator?');
@@ -230,6 +245,73 @@ it('asks before changing a role, since it signs that user out, and changes nothi
   fireEvent.change(role, { target: { value: 'admin' } });
   await waitFor(() => expect(fetch.mock.calls.some((c) => c[1]?.method === 'PUT')).toBe(true));
   const put = fetch.mock.calls.find((c) => c[1]?.method === 'PUT')!;
-  expect(JSON.parse(put[1]!.body as string)).toMatchObject({ role: 'admin' });
+  expect(JSON.parse(put[1]!.body as string)).toMatchObject({
+    role: 'admin',
+    current_password: 'my own passphrase',
+  });
+  answer.mockRestore();
+});
+
+it('changes or creates a user only with the password of the administrator doing it', async () => {
+  const admin = { ...session, identity: { ...session.identity, role: 'admin' as const } };
+  const camille: UserRecord = {
+    id: 'user-b',
+    organization_id: 'company-a',
+    username: 'camille',
+    display_name: 'Camille',
+    role: 'planner',
+    active: true,
+  };
+  const fetch = vi.fn(async (url: string, options: RequestInit = {}) =>
+    options.method === 'PUT'
+      ? {
+          ok: false,
+          status: 403,
+          json: async () => ({ code: 'PASSWORD_INCORRECT', detail: 'Your current password is incorrect.' }),
+        }
+      : options.method === 'POST'
+        ? { ok: true, status: 201, json: async () => ({ ...camille, id: 'user-c', username: 'new' }) }
+        : { ok: true, json: async () => (url.endsWith('users') ? [camille] : {}) },
+  );
+  vi.stubGlobal('fetch', fetch);
+  const answer = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  setSession(admin);
+  render(<AccountPanel session={admin} onSignedOut={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Manage users' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit user camille' }));
+  // Without it nothing is asked and nothing is sent, whichever change is tried.
+  fireEvent.change(screen.getByLabelText('Role for camille'), { target: { value: 'admin' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Disable camille' }));
+  fireEvent.change(screen.getByLabelText('New password for camille'), {
+    target: { value: 'a long synthetic passphrase' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Set password for camille' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Enter your own password to change a user.');
+  expect(answer).not.toHaveBeenCalled();
+  expect(fetch.mock.calls.some((c) => c[1]?.method === 'PUT' || c[1]?.method === 'POST')).toBe(false);
+  // A wrong one is refused by the server and has to be typed again.
+  const own = screen.getByLabelText('Your password, to change camille');
+  fireEvent.change(own, { target: { value: 'a wrong passphrase' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Disable camille' }));
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent('Your current password is incorrect.'),
+  );
+  expect(own).toHaveValue('');
+  // A new user is created with it, and the field is emptied.
+  fireEvent.click(screen.getByRole('button', { name: 'Add user' }));
+  fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'New Person' } });
+  fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'new' } });
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'a long synthetic passphrase' } });
+  fireEvent.change(screen.getByLabelText('Your password'), { target: { value: 'my own passphrase' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
+  await waitFor(() => expect(fetch.mock.calls.some((c) => c[1]?.method === 'POST')).toBe(true));
+  expect(JSON.parse(fetch.mock.calls.find((c) => c[1]?.method === 'POST')![1]!.body as string)).toEqual({
+    username: 'new',
+    display_name: 'New Person',
+    password: 'a long synthetic passphrase',
+    role: 'planner',
+    current_password: 'my own passphrase',
+  });
+  await waitFor(() => expect(screen.getByLabelText('Your password')).toHaveValue(''));
   answer.mockRestore();
 });

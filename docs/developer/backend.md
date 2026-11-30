@@ -26,7 +26,7 @@ FastAPI, Pydantic 2 and pydantic-settings, SQLAlchemy 2 with psycopg 3, Alembic,
 | Module | Role |
 |---|---|
 | [accounts.py](../../backend/app/accounts.py) | Tables: `organizations` (with the company settings), `users`, `login_sessions`, `login_throttles`. |
-| [auth.py](../../backend/app/auth.py) | Passwords (Argon2id), sign-in throttling, sessions and CSRF tokens, `current_session`, `who`, `require_admin`. |
+| [auth.py](../../backend/app/auth.py) | Passwords (Argon2id), sign-in limits and the device mark, password confirmation, account log lines, sessions and CSRF tokens, `current_session`, `who`, `require_admin`. |
 | [auth_api.py](../../backend/app/auth_api.py) | `/session`, `/preferences`, `/session/password`, `/users`. |
 | [onboarding.py](../../backend/app/onboarding.py) | `/setup`: the one-time creation of the company, its depot and the first administrator. |
 | [manage_users.py](../../backend/app/manage_users.py) | Operator command line to create or recover accounts; passwords read from the terminal. |

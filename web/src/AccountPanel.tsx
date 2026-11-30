@@ -195,6 +195,16 @@ export function Users({ currentId }: { currentId: string }) {
     [name, setName] = useState(''),
     [password, setPassword] = useState(''),
     [role, setRole] = useState<'admin' | 'planner'>('planner');
+  // The administrator's own password, which the server asks for with every change to a user.
+  // Typed again for each change: it is cleared as soon as a request has used it.
+  const [own, setOwn] = useState(''),
+    [ownForNew, setOwnForNew] = useState('');
+  function ownMissing() {
+    if (own) return false;
+    setNotice('');
+    setError(t('Enter your own password to change a user.'));
+    return true;
+  }
   useEffect(() => {
     const controller = new AbortController();
     void api<UserRecord[]>('users', { signal: controller.signal })
@@ -205,6 +215,7 @@ export function Users({ currentId }: { currentId: string }) {
     return () => controller.abort();
   }, [reload]);
   async function update(user: UserRecord, change: Partial<UserRecord>) {
+    if (ownMissing()) return;
     setBusy(true);
     setError('');
     setNotice('');
@@ -217,6 +228,7 @@ export function Users({ currentId }: { currentId: string }) {
           role: user.role,
           active: user.active,
           ...change,
+          current_password: own,
         }),
       });
       if (user.id === currentId) {
@@ -227,6 +239,7 @@ export function Users({ currentId }: { currentId: string }) {
     } catch (e) {
       setError(e instanceof Error ? e.message : t('User update failed.'));
     } finally {
+      setOwn('');
       setBusy(false);
     }
   }
@@ -304,7 +317,10 @@ export function Users({ currentId }: { currentId: string }) {
                     <td>
                       <button
                         className="secondary"
-                        onClick={() => setEditing(editing === u.id ? null : u.id)}
+                        onClick={() => {
+                          setOwn('');
+                          setEditing(editing === u.id ? null : u.id);
+                        }}
                       >
                         {t('Edit user')} <span className="sr-only">{u.username}</span>
                       </button>
@@ -326,6 +342,22 @@ export function Users({ currentId }: { currentId: string }) {
                   'Changing a name, role or active state signs this user out. Renaming yourself requires signing in again.',
                 )}
               </p>
+              <div className="own-password">
+                <label>
+                  {t('Your password, to change')} {u.username}
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    value={own}
+                    maxLength={128}
+                    disabled={busy}
+                    onChange={(e) => setOwn(e.target.value)}
+                  />
+                </label>
+                <small className="field-hint">
+                  {t('Each change to a user needs your own password, typed again every time.')}
+                </small>
+              </div>
               <select
                 aria-label={t('Role for {0}', u.username)}
                 value={u.role}
@@ -333,6 +365,7 @@ export function Users({ currentId }: { currentId: string }) {
                 onChange={async (e) => {
                   // A role change signs the user out at once, so it is confirmed like disabling.
                   const role = e.target.value as UserRecord['role'];
+                  if (ownMissing()) return;
                   if (
                     await ask(
                       role === 'admin'
@@ -355,6 +388,7 @@ export function Users({ currentId }: { currentId: string }) {
                 className="secondary"
                 disabled={busy || u.id === currentId}
                 onClick={async () => {
+                  if (ownMissing()) return;
                   if (
                     !u.active ||
                     (await ask(t('Disable {0}?', u.username), {
@@ -398,6 +432,7 @@ export function Users({ currentId }: { currentId: string }) {
                   onSubmit={(e) => {
                     e.preventDefault();
                     const form = e.currentTarget;
+                    if (ownMissing()) return;
                     setBusy(true);
                     setError('');
                     setNotice('');
@@ -406,6 +441,7 @@ export function Users({ currentId }: { currentId: string }) {
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
                         new_password: String(new FormData(form).get('new_password') ?? ''),
+                        current_password: own,
                       }),
                     })
                       .then(() =>
@@ -419,6 +455,7 @@ export function Users({ currentId }: { currentId: string }) {
                       .catch((e) => setError(e instanceof Error ? e.message : t('User update failed.')))
                       .finally(() => {
                         form.reset();
+                        setOwn('');
                         setBusy(false);
                       });
                   }}
@@ -458,7 +495,13 @@ export function Users({ currentId }: { currentId: string }) {
               void api('users', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ username, display_name: name, password, role }),
+                body: JSON.stringify({
+                  username,
+                  display_name: name,
+                  password,
+                  role,
+                  current_password: ownForNew,
+                }),
               })
                 .then(() => {
                   setUsername('');
@@ -470,7 +513,10 @@ export function Users({ currentId }: { currentId: string }) {
                   setPassword('');
                   setError(e.message);
                 })
-                .finally(() => setBusy(false));
+                .finally(() => {
+                  setOwnForNew('');
+                  setBusy(false);
+                });
             }}
           >
             <div className="planning-columns">
@@ -506,6 +552,17 @@ export function Users({ currentId }: { currentId: string }) {
                   <option value="planner">{t('Planner')}</option>
                   <option value="admin">{t('Administrator')}</option>
                 </select>
+              </label>
+              <label>
+                {t('Your password')}
+                <input
+                  type="password"
+                  value={ownForNew}
+                  maxLength={128}
+                  autoComplete="current-password"
+                  required
+                  onChange={(e) => setOwnForNew(e.target.value)}
+                />
               </label>
             </div>
             <button disabled={busy}>{t('Create user')}</button>

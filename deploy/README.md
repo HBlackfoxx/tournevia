@@ -166,7 +166,25 @@ resolver in `workspace.env`: `PROXY_CERT_RESOLVER`, `PROXY_HTTPS_ENTRYPOINT` and
 to `http://edge:8080` on that network itself. The proxy must replace or append to
 `X-Forwarded-For` with the visitor's address, as Traefik and Caddy do: nginx takes
 its last entry, from private container addresses only, as the visitor for sign-in
-limits. `ROUTING_MEMORY` (default `4g`) and `ROUTING_THREADS` (default 2) in
+limits.
+
+Every container on the proxy's network can reach `edge:8080`, and by default each one
+is believed when it states a visitor address:
+[nginx.trusted-proxies.conf](nginx.trusted-proxies.conf) lists every private range. A
+container on that network could therefore claim a new address with each sign-in
+attempt and escape the limits per address. The limit per username and the limit on
+sign-ins in progress still apply, and nothing else depends on the address. Where other
+applications share the proxy's network, believe the proxy alone: copy that file into
+the installation directory, replace its lines with one naming the proxy, such as
+`set_real_ip_from coolify-proxy;` (its container name as `docker ps` shows it, or its
+address), set `PROXY_TRUSTED_FILE` to the copy's full path in `workspace.env` and
+rerun the launcher. nginx resolves the name once, when it starts. It refuses to start
+while the name does not resolve, and when the proxy is recreated with another address
+the `edge` service must be restarted: until then every visitor counts as one address
+and shares one sign-in allowance. Both behaviours were checked with nginx 1.30.5 in
+disposable containers on 30 November 2026; this setting has not been run on a server.
+
+`ROUTING_MEMORY` (default `4g`) and `ROUTING_THREADS` (default 2) in
 `workspace.env` size the router; edit them after `--prepare-only`, or stop the
 stack, edit and rerun the launcher. Behind the proxy, an upload over 1 MiB is still
 refused by nginx, but the client may see the connection close instead of the JSON
@@ -369,8 +387,9 @@ jobs and saved plans. A failed dump is not published and existing files are neve
 overwritten. On Windows the destination inherits its folder ACL: use an operator-only
 protected folder. POSIX mode requests do not establish a Windows ACL.
 
-Encrypt archives that leave the host with [age](https://age-encryption.org): pass a
-public recipient with `--encrypt-to`. The verified archive is encrypted into the
+An archive written without `--encrypt-to` is plaintext: whoever can read the file reads
+every customer address and password hash in it. Encrypt archives that leave the host
+with [age](https://age-encryption.org): pass a public recipient with `--encrypt-to`. The verified archive is encrypted into the
 destination (`.dump.age`) and the plaintext partial file is removed; only the private
 identity, kept away from the server, can restore it. Old archives are never removed
 automatically; `prune --keep N` deletes all but the newest N archives that this
@@ -569,8 +588,9 @@ Vite development-server workflow has not been separately exercised.
 | `GET /api/v1/ready` | Expected schema ready, including an empty database awaiting onboarding; legacy demo also requires company/depot |
 | `GET/POST /api/v1/setup` | Public setup status / private-code-authorized first company, depot and administrator; refuses existing installations |
 | `POST/GET/DELETE /api/v1/session` | Sign in / current identity and CSRF token / revoke current session |
-| `GET/POST /api/v1/users` | Admin-only company user list / create account; no public registration |
-| `PUT /api/v1/users/{id}` | Admin-only role/display name/active state; revokes that user's sessions |
+| `GET/POST /api/v1/users` | Admin-only company user list / create account, with the administrator's `current_password`; no public registration |
+| `PUT /api/v1/users/{id}` | Admin-only role/display name/active state, with the administrator's `current_password`; revokes that user's sessions |
+| `POST /api/v1/users/{id}/password` | Admin-only new password for another user, with the administrator's `current_password`; revokes that user's sessions |
 | `GET /api/v1/depot` | Current organization's depot and version ETag; owner is server-controlled |
 | `PUT /api/v1/depot` | Update the main depot with quoted `If-Match` |
 | `GET/POST /api/v1/depots` | Every depot and place, main depot first / add one (admin; its point starts unreviewed) |
@@ -744,6 +764,12 @@ no browser certificate. Shared access uses `APP_MODE=shared` with HTTPS. Both mo
 offer first-use onboarding only while no organization or account exists. A private
 SETUP_TOKEN authorizes atomic creation of the first company, depot and administrator.
 There is no default password, public signup, email service or client-selected owner.
+Once the company exists the token is refused, but it stays in the API's environment
+and in `private-setup.url`, and would be accepted again by an empty database, for
+example if the installation were later pointed at a new one. After setup, empty
+`SETUP_TOKEN` in `.env` or `workspace.env`, delete `private-setup.url` and start the
+installation again (rerun the launcher, or `docker compose up -d`). Set a new token if
+first-use setup is ever needed again.
 The default choice starts empty, then a short guide helps the administrator add
 vehicles from typical presets, choose delivery numbers and import or add the first
 deliveries, or add example deliveries; every step can be skipped. Examples are a
@@ -782,10 +808,16 @@ usernames are case-insensitive and installation-wide. Only an administrator in
 the same company can change another account; self-disable/demotion is rejected.
 Role, name or active-state changes revoke that user's sessions. Users change their
 own password under **Personal preferences** by entering the current one; their other
-sessions end and failed attempts count toward the sign-in limits. An administrator
+sessions end. An administrator
 sets a new password for another user of the same company from **Edit user**, which
 revokes all of that user's sessions; administrators cannot reset their own password
-this way. An administrator who cannot sign in needs another administrator or the
+this way. Creating a user, changing a name, role or active state, and setting another
+user's password each ask for the acting administrator's own password again, so a
+session left open in a browser is not enough to create an account or take one over.
+A wrong current password is counted per user: after five in 15 minutes, that user's
+password changes and user management are refused for the rest of the 15 minutes
+(`429 PASSWORD_THROTTLED`); sign-in to the account stays open. An administrator who
+cannot sign in needs another administrator or the
 operator command above. Revocation blocks subsequent requests; an already
 authorized in-flight request or queued calculation may finish.
 
@@ -794,7 +826,18 @@ Each login issues a fresh random 256-bit opaque token; PostgreSQL stores only it
 SHA-256 hash. Shared mode uses `__Host-vrp_session`, Secure, HttpOnly, SameSite=Strict,
 Path=/ with no Domain. Loopback local mode uses the separate `vrp_local_session`
 cookie with the same controls except Secure, allowing local HTTP. Shared mode
-never accepts the local cookie. Server-side expiry is eight hours absolute and 30 minutes
+never accepts the local cookie. Browsers do not separate cookies by port, so in local
+mode any other web server opened on `localhost` on the same computer receives the
+workspace's cookies with the requests the browser sends it: run only software you
+trust on the other localhost ports of a computer that holds a local workspace. The
+HTTPS installation's cookies are bound to its own host.
+
+A second cookie, `__Host-vrp_device` (`vrp_local_device` in local mode; same flags,
+kept 180 days), marks a browser that has signed in to an account. It is not a session
+and gives no access: it only decides which failure counter a sign-in attempt answers
+to, as described below. Its value is derived from the account's password hash, so a
+changed or reset password ends every mark of that account and the server stores
+nothing for it. Server-side expiry is eight hours absolute and 30 minutes
 without authenticated requests (background status polling does not count as activity). Login
 rotates the presented session; logout revokes it. Expired rows are pruned on login.
 These controls follow the [OWASP session guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html).
@@ -809,13 +852,24 @@ storage and removes the workspace. Request bodies, including chunked login input
 are limited to 1 MiB; validation responses omit raw input values.
 
 Sign-in failures use a generic message. Database-backed limits count failed
-attempts only: five per normalized username from one client address per 15
-minutes (a successful sign-in clears that client's count) and 50 per username from
-all addresses per 15 minutes. One client therefore cannot lock a named user out for
+attempts only, per 15 minutes. A browser that has not signed in to the account before
+answers to two counters: five per normalized username from its client address (a
+successful sign-in clears that client's count) and 50 per username from all such
+browsers together, which bounds guessing spread over many addresses. A browser that
+has signed in to the account before carries the device cookie and answers to its own
+counter of five instead. Guessing at a username can therefore close it to unknown
+browsers for the rest of the 15 minutes, but not to the browsers its owner already
+uses; an owner who needs a new browser during such an attack waits or uses a known
+one. One client cannot lock a named user out for
 everyone, and there is no installation-wide limit that attackers spraying many names
-could use to lock out every user. Password hashing runs outside the database
+could use to lock out every user. An IPv6 client is counted as its /64 block, by the
+application and by the proxy's limit below, since one subscriber line holds a whole
+block. Password hashing runs outside the database
 transaction, at most two at a time per API process, so a burst of sign-ins neither
-holds pooled connections nor exhausts memory. In shared mode behind the bundled
+holds pooled connections nor exhausts memory. At most eight sign-ins are in progress
+at once in an API process: one more is answered `503 SIGN_IN_BUSY` with
+`Retry-After: 5` before it uses the database, so a flood of sign-in requests slows
+sign-in but leaves signed-in users their request threads and connections. In shared mode behind the bundled
 HTTPS proxy, the client address is the `X-VRP-Client` header that the proxy sets
 from the connection and overwrites on every request (`TRUST_PROXY_CLIENT_HEADER=true`
 in the HTTPS overlay). Behind any other reverse proxy, leave that setting off unless
@@ -942,6 +996,17 @@ paths are logged as `unmatched`; raw URLs/query strings, headers, bodies and ord
 exception tracebacks are excluded. Unexpected handler errors return a generic 500
 with the request ID. Worker logs retain IDs, stages, durations and safe error codes.
 No request/activity ledger is added.
+
+Account events are logged by user ID, never by username, address or password:
+`sign_in`, `sign_in_failed`, `sign_in_throttled` (with the limit that refused it),
+`sign_in_busy`, `sign_out`, `password_changed`, `password_check_failed`,
+`password_check_throttled`, and `user_created`, `user_updated` and `password_reset`
+with the acting user (`by=`) and the account changed (`target=`). An attempt on a
+name that is no active account's is logged with that account's ID if it exists and
+`user_id=unknown` otherwise. `GET /api/v1/users` gives an administrator the ID of
+each account. These lines are ordinary log lines: they rotate
+with the rest and are lost when the container is recreated, so copy the log first
+when investigating a suspected break-in.
 
 The proxy logs status, upstream status, duration, response size and the API's request
 ID. Its raw runtime error log is disabled because Nginx can include request URIs in

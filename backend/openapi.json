@@ -6940,6 +6940,7 @@
       },
       "post": {
         "summary": "Sign In",
+        "description": "Sign in. Answers 503 `SIGN_IN_BUSY` while too many sign-ins are in progress.",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -7004,6 +7005,16 @@
           },
           "429": {
             "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -7381,12 +7392,13 @@
       },
       "post": {
         "summary": "Add User",
+        "description": "Create an account in this company. Needs the acting administrator's `current_password`.",
         "operationId": "createUser",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateUser"
+                "$ref": "#/components/schemas/NewUser"
               }
             }
           },
@@ -7477,7 +7489,7 @@
     "/api/v1/users/{key}/password": {
       "post": {
         "summary": "Reset User Password",
-        "description": "Set a new password for another user of this company; their sessions end.",
+        "description": "Set a new password for another user of this company; their sessions end.\nNeeds the acting administrator's `current_password`.",
         "operationId": "resetUserPassword",
         "security": [
           {
@@ -7590,6 +7602,7 @@
     "/api/v1/users/{key}": {
       "put": {
         "summary": "Change User",
+        "description": "Change a user's name, role or active state; their sessions end.\nNeeds the acting administrator's `current_password`.",
         "operationId": "updateUser",
         "security": [
           {
@@ -7616,7 +7629,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UpdateUser"
+                "$ref": "#/components/schemas/UserChange"
               }
             }
           }
@@ -8173,58 +8186,6 @@
           "company_name"
         ],
         "title": "Configuration"
-      },
-      "CreateUser": {
-        "properties": {
-          "username": {
-            "type": "string",
-            "maxLength": 80,
-            "minLength": 1,
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.@+-]*$",
-            "title": "Username"
-          },
-          "password": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 15,
-            "format": "password",
-            "title": "Password",
-            "writeOnly": true
-          },
-          "display_name": {
-            "type": "string",
-            "maxLength": 120,
-            "minLength": 1,
-            "title": "Display Name"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "admin",
-              "planner"
-            ],
-            "title": "Role",
-            "default": "planner"
-          },
-          "language": {
-            "type": "string",
-            "enum": [
-              "en",
-              "fr"
-            ],
-            "title": "Language",
-            "description": "Interface language of the new account.",
-            "default": "en"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "username",
-          "password",
-          "display_name"
-        ],
-        "title": "CreateUser"
       },
       "CustomerInput": {
         "properties": {
@@ -9321,6 +9282,68 @@
         ],
         "title": "LoginRequest"
       },
+      "NewUser": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.@+-]*$",
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 15,
+            "format": "password",
+            "title": "Password",
+            "writeOnly": true
+          },
+          "display_name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Display Name"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "admin",
+              "planner"
+            ],
+            "title": "Role",
+            "default": "planner"
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "en",
+              "fr"
+            ],
+            "title": "Language",
+            "description": "Interface language of the new account.",
+            "default": "en"
+          },
+          "current_password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "format": "password",
+            "title": "Current Password",
+            "description": "The password of the administrator making this change.",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "username",
+          "password",
+          "display_name",
+          "current_password"
+        ],
+        "title": "NewUser"
+      },
       "NextIdentifier": {
         "properties": {
           "identifier": {
@@ -9881,6 +9904,15 @@
       },
       "PasswordReset": {
         "properties": {
+          "current_password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "format": "password",
+            "title": "Current Password",
+            "description": "The password of the administrator making this change.",
+            "writeOnly": true
+          },
           "new_password": {
             "type": "string",
             "maxLength": 128,
@@ -9893,6 +9925,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "current_password",
           "new_password"
         ],
         "title": "PasswordReset"
@@ -11286,7 +11319,7 @@
         ],
         "title": "Unassigned"
       },
-      "UpdateUser": {
+      "UserChange": {
         "properties": {
           "display_name": {
             "type": "string",
@@ -11305,6 +11338,15 @@
           "active": {
             "type": "boolean",
             "title": "Active"
+          },
+          "current_password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "format": "password",
+            "title": "Current Password",
+            "description": "The password of the administrator making this change.",
+            "writeOnly": true
           }
         },
         "additionalProperties": false,
@@ -11312,9 +11354,10 @@
         "required": [
           "display_name",
           "role",
-          "active"
+          "active",
+          "current_password"
         ],
-        "title": "UpdateUser"
+        "title": "UserChange"
       },
       "UserRecord": {
         "properties": {

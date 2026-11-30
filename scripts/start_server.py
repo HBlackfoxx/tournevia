@@ -159,7 +159,8 @@ def main():
                                        f'Previous image: {state["previous_image"]}; see the upgrade and backout procedure.') from None
                 raise
             print('Started '+state['origin']+'. Verify trusted TLS, sign-in and routing before use.')
-        print('Private first-use shortcut: '+str(directory/'private-setup.url'))
+        if (directory/'private-setup.url').exists():  # Deleted by the operator once setup is done.
+            print('Private first-use shortcut: '+str(directory/'private-setup.url'))
         print('Keep this installation directory private. Reruns preserve its database and credentials.')
     except (ValueError, RuntimeError) as error:
         parser.exit(1, str(error)+'\n')

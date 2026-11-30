@@ -233,11 +233,14 @@ def main():
                        f'`docker compose -p {state["project"]} logs` shows what each one reported.\n')
     # Fragment is never sent in HTTP requests or access logs. The frontend removes
     # it after loading; once initialized the server permanently rejects reuse.
-    link = directory/'private-setup.url'
-    with os.fdopen(os.open(link,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600),'w') as file:
-        file.write('[InternetShortcut]\nURL='+state['origin']+'/#setup='+config['SETUP_TOKEN']+'\n')
-    print('Open the private first-use shortcut: '+str(link))
-    print('After setup, use '+state['origin']+'. Records persist in this workspace; other installations are unchanged.')
+    if config.get('SETUP_TOKEN'):
+        link = directory/'private-setup.url'
+        with os.fdopen(os.open(link,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600),'w') as file:
+            file.write('[InternetShortcut]\nURL='+state['origin']+'/#setup='+config['SETUP_TOKEN']+'\n')
+        print('Open the private first-use shortcut: '+str(link))
+        print('After setup, use '+state['origin']+'. Records persist in this workspace; other installations are unchanged.')
+    else:  # The operator emptied the first-use code once the workspace was set up.
+        print('Use '+state['origin']+'. Records persist in this workspace; other installations are unchanged.')
     if not state.get('routing_config'):
         print('Calculations need a router on port 8002 of this computer; to run one inside this workspace instead, '
               'build the graph with scripts/prepare_routing.py and rerun with --routing-config region/valhalla.json.')

@@ -6,13 +6,57 @@ what an existing installation has to do.
 
 ## Unreleased
 
+Hardening from a code review of sign-in, accounts and deployment. No finding was a way
+into another company's data; the two most serious ones were ways to deny service.
+
+- **A flood of sign-ins no longer stalls the application.** At most eight sign-ins are
+  in progress at once; one more is answered `503 SIGN_IN_BUSY` at once, before it uses
+  the database. Signed-in users keep working while sign-in is saturated. The proxy
+  counts an IPv6 visitor as its /64 block, as the application now does.
+- **Guessing at a username no longer locks its owner out.** A browser that has signed
+  in to an account keeps a device cookie (`__Host-vrp_device`, 180 days) and answers
+  for its own failed attempts only. The limit of 50 failures per username still closes
+  the account to browsers that never signed in to it.
+- **Changing users asks for the administrator's password again.** Creating a user,
+  changing a name, role or active state, and setting another user's password need
+  `current_password` in the request; the **Users** screen has a field for it. A session
+  left open is no longer enough to create an administrator.
+- **Account events are logged**, by user ID and without usernames or addresses:
+  sign-ins, failed and refused attempts, sign-outs, password changes and every change
+  to a user.
+- **The page connects only to the map's hosts.** The Content-Security-Policy allowed
+  images and connections to any HTTPS host; it now names the map style's origin and
+  the origins in the new `MAP_ORIGINS` setting.
+- Behind an existing HTTPS proxy, `PROXY_TRUSTED_FILE` can name the proxy as the only
+  container believed about a visitor's address; by default every container on the
+  proxy's network still is. See
+  [behind an existing HTTPS proxy](deploy/README.md#behind-an-existing-https-proxy).
+- A plan search for `%` or `_` matches those characters instead of every plan.
+- The launchers accept an emptied `SETUP_TOKEN`; the guide now says to empty it after
+  setup, and that a backup without `--encrypt-to` is plaintext.
 - **Dependencies updated.** The image builds the frontend with Node 26 and runs
   FastAPI 0.165.0 (Starlette 1.10.0), SQLAlchemy 2.1.9, pydantic 2.14.3,
   psycopg 3.3.9, uvicorn 0.54.0, Alembic 1.20.1, pydantic-settings 2.16.3 and
   React 19.3.1. FastAPI now installs `opentelemetry-api`
-  (Apache-2.0); no OpenTelemetry SDK or exporter is installed.
+  (Apache-2.0); no OpenTelemetry SDK or exporter is installed. The development
+  linter is eslint 10.16.0, which clears an advisory in its `minimatch` dependency
+  (GHSA-g3hv-75wg-m249); that package was never part of the built application.
 - `scripts/refresh_lock.py` rewrites `backend/requirements.lock` from
   `backend/requirements.txt`, a step that was done by hand before.
+
+### Upgrading from 0.8.1
+
+- **API clients.** `POST /api/v1/users`, `PUT /api/v1/users/{id}` and
+  `POST /api/v1/users/{id}/password` refuse a request without `current_password`.
+  Failed current passwords are counted per user (`429 PASSWORD_THROTTLED`) and no
+  longer count toward the sign-in limits. `POST /api/v1/session` can answer `503`.
+- **Map style.** With the default style, nothing to do. With your own `MAP_STYLE_URL`
+  whose tiles, fonts or sprites come from other hosts, list those origins in
+  `MAP_ORIGINS`, or the map stays empty.
+- **Behind an existing HTTPS proxy.** The proxy overlay mounts one more file,
+  `deploy/nginx.trusted-proxies.conf`. Rerunning the launcher, or `docker compose up -d`
+  with the overlay from this version, is enough.
+- **Database.** There is no migration.
 
 ## 0.8.1 — 18 November 2026
 

@@ -253,8 +253,9 @@ reference machine, not from a commercial choice. To change them:
 
 ## Change the basemap or the routing area
 
-- **Basemap.** Set `MAP_STYLE_URL` to another MapLibre style served over HTTPS. No code change. Respect
-  the provider's terms and attribution.
+- **Basemap.** Set `MAP_STYLE_URL` to another MapLibre style served over HTTPS, and `MAP_ORIGINS` to
+  the other hosts its tiles, fonts or sprites come from, if any. No code change. Respect the
+  provider's terms and attribution.
 - **Routing area.** The router's graph decides where Tournevia can plan. Building a graph for another
   region or all of France is an operator task described in
   [Routing for all of France](../../deploy/README.md#routing-for-all-of-france). The code assumes the

@@ -41,8 +41,9 @@ explained in [database roles, upgrades and recovery](README.md#database-roles-up
 |---|---|---|
 | `APP_MODE` | `local` | `local`: named accounts on a loopback address. `shared`: named accounts behind HTTPS (the HTTPS and proxy overlays set it). `local_demo`: the fictional demonstration without accounts, which cannot mark plans ready. |
 | `PUBLIC_ORIGIN` | `http://localhost:8000` | The exact address users open, for example `https://planner.example.com`: scheme and host, no path or trailing `/`. Every write must come from it. In local modes the host is `localhost` or `127.0.0.1`; in shared mode it is `https`. |
-| `SETUP_TOKEN` | empty | Private first-use code, at least 32 characters. Empty disables first-use setup. |
+| `SETUP_TOKEN` | empty | Private first-use code, at least 32 characters. Empty disables first-use setup: empty it once the company is created. |
 | `MAP_STYLE_URL` | `https://tiles.openfreemap.org/styles/liberty` | Basemap style. Its origin is added to the page's Content-Security-Policy. |
+| `MAP_ORIGINS` | empty | Other origins the style loads tiles, fonts or sprites from, separated by spaces, such as `https://tiles.example.com https://*.cdn.example.com`. The page may connect only to itself, the style's origin and these. Not needed for the default style. |
 | `MONITOR_TOKEN` | empty | Turns on `GET /api/v1/metrics` for a monitor sending it as a bearer token; at least 32 characters. See [monitoring](README.md#monitoring-and-alerts). |
 
 ## Road routing
@@ -81,6 +82,7 @@ See [address lookup](README.md#address-lookup-optional).
 | `PROXY_ROUTER` | `tournevia` | Name of the Traefik router, service and middleware; `start_server.py` uses the installation's project name. |
 | `PROXY_HTTPS_ENTRYPOINT`, `PROXY_HTTP_ENTRYPOINT` | `https`, `http` | Traefik entrypoints (Coolify's names; Dokploy uses `websecure` and `web`). |
 | `PROXY_CERT_RESOLVER` | `letsencrypt` | Traefik certificate resolver. |
+| `PROXY_TRUSTED_FILE` | `deploy/nginx.trusted-proxies.conf` | Full path of a file naming who is believed when stating the visitor's address: by default every container on the proxy's network. |
 
 `TRUST_PROXY_CLIENT_HEADER` is set to `true` by the HTTPS and proxy overlays, whose nginx
 overwrites the client address header; no file variable controls it. See

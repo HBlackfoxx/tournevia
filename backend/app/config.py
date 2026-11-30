@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -30,6 +31,9 @@ class Settings(BaseSettings):
     db_password: SecretStr = SecretStr('')
     demo_organization_id: UUID = UUID('00000000-0000-4000-8000-000000000001')
     map_style_url: str = 'https://tiles.openfreemap.org/styles/liberty'
+    # Other origins the basemap style loads tiles, fonts or sprites from, separated by spaces.
+    # The style's own origin is always allowed; the page may connect to no other host.
+    map_origins: str = ''
     valhalla_url: str = 'http://127.0.0.1:8002'
     routing_dataset: str = 'Geofabrik Ile-de-France downloaded 2026-09-22; static OSM speeds'
     # The installation's own BAN geocoder (addok). Empty: no address lookup. Never a public service
@@ -82,6 +86,16 @@ class Settings(BaseSettings):
         if url.scheme not in {'http', 'https'} or not url.hostname or url.username or url.password:
             raise ValueError('MAP_STYLE_URL must be an HTTP(S) URL without credentials.')
         return value
+
+    @field_validator('map_origins')
+    @classmethod
+    def validate_map_origins(cls, value: str) -> str:
+        origins = list(dict.fromkeys(value.split()))
+        # Each one goes into the Content-Security-Policy as written.
+        if not all(re.fullmatch(r'https?://(\*\.)?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?', origin) for origin in origins):
+            raise ValueError('MAP_ORIGINS lists HTTP(S) origins separated by spaces, such as https://tiles.example.com; '
+                             'a host may start with *. for its subdomains.')
+        return ' '.join(origins)
 
     @property
     def database_url(self) -> URL:

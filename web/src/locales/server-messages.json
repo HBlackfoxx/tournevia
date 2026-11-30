@@ -187,6 +187,8 @@
   "This vehicle has no route in this plan.",
   "Timestamp has a nonexistent Paris local time or inconsistent UTC offset.",
   "Too little of the job deadline remains for the solver. Select fewer deliveries or ask the operator to raise JOB_TIMEOUT_SECONDS.",
+  "Too many incorrect passwords. Try again in 15 minutes.",
+  "Too many sign-ins are in progress. Try again in a moment.",
   "Truck value exceeds selected Valhalla build bounds; clamping is not allowed.",
   "Truncated or overflowing polyline6.",
   "Unexpected server error.",

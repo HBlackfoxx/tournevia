@@ -76,10 +76,11 @@ PERMISSIONS_POLICY = ('accelerometer=(), camera=(), geolocation=(), gyroscope=()
 
 
 def content_security_policy(settings: Settings) -> str:
-    """Same-origin scripts only. The basemap style can name any HTTPS tile,
-    glyph or sprite host, so data/image fetches allow HTTPS plus the style origin."""
+    """Same-origin scripts only. Images and data fetches may also go to the basemap style's
+    origin and to the origins MAP_ORIGINS lists for its tiles, fonts and sprites; nowhere else,
+    so an injected script would have no outside host to send records to."""
     style = urlsplit(settings.map_style_url)
-    remote = ' '.join(dict.fromkeys(['https:', f'{style.scheme}://{style.netloc}']))
+    remote = ' '.join(dict.fromkeys([f'{style.scheme}://{style.netloc}', *settings.map_origins.split()]))
     return ("default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
             f"img-src 'self' data: blob: {remote}; font-src 'self' data:; connect-src 'self' {remote}; "
             "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
@@ -131,7 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(DataError)
     async def source_error(request: Request, error: DataError):
-        retry = {'LOGIN_THROTTLED': '900', 'QUEUE_FULL': '30'}.get(error.code) if error.status == 429 else None
+        retry = {'LOGIN_THROTTLED': '900', 'PASSWORD_THROTTLED': '900', 'QUEUE_FULL': '30', 'SIGN_IN_BUSY': '5'}.get(error.code)
         body = {'code': error.code, 'detail': error.message, **({'identifiers': error.identifiers} if error.identifiers else {})}
         return JSONResponse(body, status_code=error.status,
                             headers={'Retry-After': retry} if retry else None)

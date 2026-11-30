@@ -1,7 +1,10 @@
 """Named accounts and opaque sessions; no client-selected organization or role."""
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+from ipaddress import ip_address, ip_network
+import logging
 import secrets
 import threading
 from typing import Literal
@@ -19,6 +22,8 @@ from app.accounts import User, LoginSession, LoginThrottle
 from app.planning import Model
 from app.records import DataError, lock_owner
 
+# Account events for the operator's log: user ids only, never usernames, addresses or passwords.
+logger = logging.getLogger(__name__)
 COOKIE = '__Host-vrp_session'
 LIFETIME = timedelta(hours=8)
 IDLE = timedelta(minutes=30)
@@ -30,13 +35,30 @@ LOCAL_SESSION_COOKIE = APIKeyCookie(name=LOCAL_COOKIE, scheme_name='LocalSession
     description='Authenticated loopback local mode only; shared mode never accepts this cookie.')
 
 
+# Marks a browser that has signed in to an account before (see known_device). Not a session.
+DEVICE_COOKIE = '__Host-vrp_device'
+LOCAL_DEVICE_COOKIE = 'vrp_local_device'
+DEVICE_LIFETIME = timedelta(days=180)
+
+
 def cookie_name(settings) -> str:
     return LOCAL_COOKIE if settings.app_mode == 'local' else COOKIE
 
 
-def set_session_cookie(response, settings, token):
+def device_cookie_name(settings) -> str:
+    return LOCAL_DEVICE_COOKIE if settings.app_mode == 'local' else DEVICE_COOKIE
+
+
+def set_device_cookie(response, settings, device):
+    response.set_cookie(device_cookie_name(settings), device, max_age=int(DEVICE_LIFETIME.total_seconds()), path='/',
+                        secure=settings.app_mode != 'local', httponly=True, samesite='strict')
+
+
+def set_session_cookie(response, settings, token, device):
+    """The new session, and the device mark of the browser that just signed in."""
     response.set_cookie(cookie_name(settings), token, max_age=int(LIFETIME.total_seconds()), path='/',
                         secure=settings.app_mode != 'local', httponly=True, samesite='strict')
+    set_device_cookie(response, settings, device)
 
 
 class UserRecord(Model):
@@ -97,9 +119,22 @@ class PasswordChange(Model):
     new_password: SecretStr = Field(min_length=15, max_length=128)
 
 
+CURRENT_PASSWORD = 'The password of the administrator making this change.'
+
+
 class PasswordReset(Model):
     model_config = ConfigDict(hide_input_in_errors=True)
+    current_password: SecretStr = Field(min_length=1, max_length=128, description=CURRENT_PASSWORD)
     new_password: SecretStr = Field(min_length=15, max_length=128)
+
+
+class NewUser(CreateUser):
+    current_password: SecretStr = Field(min_length=1, max_length=128, description=CURRENT_PASSWORD)
+
+
+class UserChange(UpdateUser):
+    model_config = ConfigDict(hide_input_in_errors=True)
+    current_password: SecretStr = Field(min_length=1, max_length=128, description=CURRENT_PASSWORD)
 
 
 class Preferences(Model):
@@ -151,7 +186,7 @@ def require_current_admin(session: Session, who: Identity) -> None:
         raise DataError(403, 'ADMIN_REQUIRED', 'Only an administrator can manage depot settings and users.')
 
 
-def create_user(session: Session, owner: UUID, data: CreateUser) -> UserRecord:
+def create_user(session: Session, owner: UUID, data: CreateUser, by: str = 'operator') -> UserRecord:
     lock_owner(session, owner)
     # Serialize installation-wide usernames across the two-company test boundary.
     session.execute(text('SELECT pg_advisory_xact_lock(73645102)'))
@@ -161,6 +196,7 @@ def create_user(session: Session, owner: UUID, data: CreateUser) -> UserRecord:
                 password_hash=HASHER.hash(data.password.get_secret_value()), role=data.role, active=True,
                 language=data.language)
     session.add(user); session.flush()
+    logger.info('user_created by=%s target=%s role=%s', by, user.id, user.role)
     return public_user(user)
 
 
@@ -179,19 +215,40 @@ def update_user(session: Session, who: Identity, key: UUID, data: UpdateUser) ->
     user.display_name, user.role, user.active = data.display_name, data.role, data.active
     session.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
     session.flush()
+    logger.info('user_updated by=%s target=%s role=%s active=%s', who.actor, user.id, user.role, user.active)
     return public_user(user)
 
 
-# Failed sign-ins only. One client cannot lock a username for everyone: its own
-# (username, client) bucket closes long before the per-username bucket, which bounds
-# distributed guessing. There is deliberately no installation-wide bucket: checked
-# before the password, it let a handful of addresses spraying usernames lock every
-# user out. Shared HTTPS also rate-limits sign-in per address in nginx.
-THROTTLES = (('client', 5, timedelta(minutes=15)), ('username', 50, timedelta(minutes=15)))
+# Failed attempts only, as (limit, window). A browser that has not signed in to the account
+# before is counted per client address and, to bound distributed guessing, per username over
+# all addresses. Checked before the password, that second counter also refuses the account's
+# owner once guessers have filled it, so a browser the account has signed in from carries a
+# device mark and is counted on its own instead: guessing a username cannot lock its owner out.
+# There is deliberately no installation-wide bucket: it let a handful of addresses spraying
+# usernames lock every user out. Shared HTTPS also rate-limits sign-in per address in nginx.
+# 'confirm' counts wrong current passwords typed by a signed-in user, per user.
+WINDOW = timedelta(minutes=15)
+THROTTLES = {'client': (5, WINDOW), 'username': (50, WINDOW), 'device': (5, WINDOW), 'confirm': (5, WINDOW)}
 LOGIN_LOCK = 73645103
 # Each Argon2 verification uses 64 MiB. Bound concurrent hashing in this process
 # instead of hashing while holding the sign-in lock and a pooled connection.
 HASHING = threading.BoundedSemaphore(2)
+# Sign-ins in progress in this process: two hashing and six waiting their turn. One more is
+# refused at once, before it touches the database, so a flood of sign-ins cannot occupy the
+# request threads and database connections that every other endpoint needs.
+SIGN_IN_SLOTS = 8
+SIGN_INS = threading.BoundedSemaphore(SIGN_IN_SLOTS)
+
+
+@contextmanager
+def sign_in_slot():
+    if not SIGN_INS.acquire(blocking=False):
+        logger.warning('sign_in_busy')
+        raise DataError(503, 'SIGN_IN_BUSY', 'Too many sign-ins are in progress. Try again in a moment.')
+    try:
+        yield
+    finally:
+        SIGN_INS.release()
 
 
 def login_client(request: Request) -> str:
@@ -199,35 +256,70 @@ def login_client(request: Request) -> str:
 
     Only an operator-declared proxy that overwrites X-VRP-Client with the connecting
     address (the bundled nginx does) is trusted; otherwise the direct peer address is used.
+    An IPv6 caller is its /64, the block one subscriber line usually holds: counting single
+    addresses there would give one machine an unlimited supply of fresh clients.
     """
     settings = request.app.state.settings
+    client = request.client.host if request.client else 'unknown'
     if settings.app_mode == 'shared' and settings.trust_proxy_client_header:
         forwarded = request.headers.get('x-vrp-client', '')
         if 0 < len(forwarded) <= 64:
-            return forwarded
-    return request.client.host if request.client else 'unknown'
+            client = forwarded
+    try:
+        address = ip_address(client)
+    except ValueError:
+        return client
+    return str(ip_network((address, 64), strict=False)) if address.version == 6 else client
 
 
-def throttle_keys(username: str, client: str) -> dict[str, str]:
+def device_mark(password_hash: str, nonce: str) -> str:
+    """The device cookie's value. Keyed with the account's password hash, which never leaves
+    the database: only a sign-in to this account can have issued it, a new password ends
+    every device of the account, and nothing more has to be stored."""
+    signature = hmac.new(password_hash.encode(), b'vrp-device-v1|' + nonce.encode(), hashlib.sha256).hexdigest()
+    return f'{nonce}.{signature}'
+
+
+def known_device(password_hash: str | None, cookie: str | None) -> str | None:
+    """The nonce of a device cookie issued by a sign-in to this account, otherwise None."""
+    nonce = (cookie or '').partition('.')[0]
+    if not cookie or len(cookie) != 87 or len(nonce) != 22 or not cookie.isascii():
+        return None
+    # An unknown or disabled account compares against the dummy hash, like its password does.
+    expected = device_mark(password_hash or DUMMY_HASH, nonce)
+    return nonce if hmac.compare_digest(expected, cookie) and password_hash else None
+
+
+def throttle_keys(username: str, client: str, device: str | None = None) -> dict[str, str]:
     # Bounded counters survive API restarts. Client addresses are only stored hashed.
+    if device:
+        return {'device': digest(f'device|{device}|{username}')}
     return {'client': digest(f'client|{client}|{username}'), 'username': digest(username)}
 
 
-def lock_sign_in(session: Session, keys: dict[str, str]) -> None:
+def lock_sign_in(session: Session, keys: dict[str, str], user_id: UUID | None = None,
+                 event: str = 'sign_in_throttled') -> None:
     """Serialize counter updates, purge expired counters and refuse a throttled caller."""
     session.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': LOGIN_LOCK})
     session.execute(delete(LoginThrottle).where(LoginThrottle.expires_at <= stamp()))
-    for name, limit, _ in THROTTLES:
-        bucket = session.get(LoginThrottle, keys[name])
-        if bucket is not None and bucket.attempts >= limit:
+    for name, key in keys.items():
+        bucket = session.get(LoginThrottle, key)
+        if bucket is not None and bucket.attempts >= THROTTLES[name][0]:
+            logger.warning('%s user_id=%s limit=%s', event, user_id or 'unknown', name)
+            if name == 'confirm':
+                raise DataError(429, 'PASSWORD_THROTTLED', 'Too many incorrect passwords. Try again in 15 minutes.')
             raise DataError(429, 'LOGIN_THROTTLED', 'Sign-in temporarily limited. Try again later.')
 
 
-def stored_credentials(session: Session, data: LoginRequest, client: str) -> str | None:
-    """First sign-in step: refuse a throttled caller and read the hash of an active user, if any."""
-    lock_sign_in(session, throttle_keys(data.username, client))
+def stored_credentials(session: Session, data: LoginRequest, client: str,
+                       device_cookie: str | None = None) -> tuple[str | None, dict[str, str]]:
+    """First sign-in step: the hash of an active user, if any, and the counters this caller
+    answers to; a throttled caller is refused."""
     user = session.scalar(select(User).where(User.username == data.username))
-    return user.password_hash if user is not None and user.active else None
+    stored = user.password_hash if user is not None and user.active else None
+    keys = throttle_keys(data.username, client, known_device(stored, device_cookie))
+    lock_sign_in(session, keys, user.id if user is not None else None)
+    return stored, keys
 
 
 def verify_password(password_hash: str | None, password: SecretStr) -> str | None:
@@ -241,36 +333,43 @@ def verify_password(password_hash: str | None, password: SecretStr) -> str | Non
     return password_hash
 
 
-def record_login(session: Session, data: LoginRequest, client: str, matched_hash: str | None,
-                 old_token: str | None) -> tuple[str, SessionRecord] | None:
-    """Final step: count a failure, or start a session if the matched hash is still the user's."""
-    keys = throttle_keys(data.username, client)
-    lock_sign_in(session, keys)  # Concurrent failures may have closed a bucket meanwhile.
+def record_login(session: Session, data: LoginRequest, keys: dict[str, str], matched_hash: str | None,
+                 old_token: str | None, device_cookie: str | None = None) -> tuple[str, str, SessionRecord] | None:
+    """Final step: count a failure, or start a session if the matched hash is still the user's.
+    Returns the session token, the device cookie and the session."""
+    # Concurrent failures may have closed a bucket meanwhile. The sign-in lock always comes before a user's row.
+    lock_sign_in(session, keys, session.scalar(select(User.id).where(User.username == data.username)))
     now = stamp()
     user = session.scalar(select(User).where(User.username == data.username).with_for_update())
     if matched_hash is None or user is None or not user.active or user.password_hash != matched_hash:
         count_failure(session, keys)
+        logger.warning('sign_in_failed user_id=%s', user.id if user is not None else 'unknown')
         return None  # Caller commits throttle counters before returning generic 401.
-    # A successful sign-in clears only this client's failures for the username.
-    session.execute(delete(LoginThrottle).where(LoginThrottle.key == keys['client']))
+    # A successful sign-in clears only this caller's own failures for the username.
+    session.execute(delete(LoginThrottle).where(LoginThrottle.key.in_(
+        [key for name, key in keys.items() if name != 'username'])))
+    device = known_device(user.password_hash, device_cookie)
     if HASHER.check_needs_rehash(user.password_hash):
         with HASHING:
             user.password_hash = HASHER.hash(data.password.get_secret_value())
+        device = None  # Marks follow the hash; this browser gets one for the new hash.
     session.execute(delete(LoginSession).where((LoginSession.expires_at <= now) | (LoginSession.last_seen_at <= now - IDLE)))
     if old_token:
         session.execute(delete(LoginSession).where(LoginSession.token_hash == digest(old_token)))
     token = secrets.token_urlsafe(32)
     expires = now + LIFETIME
     session.add(LoginSession(token_hash=digest(token), user_id=user.id, expires_at=expires, last_seen_at=now))
-    return token, SessionRecord(identity=identity(user), csrf_token=csrf(token), expires_at=expires)
+    logger.info('sign_in user_id=%s', user.id)
+    return (token, device_mark(user.password_hash, device or secrets.token_urlsafe(16)),
+            SessionRecord(identity=identity(user), csrf_token=csrf(token), expires_at=expires))
 
 
 def count_failure(session: Session, keys: dict[str, str]) -> None:
     now = stamp()
-    for name, _, window in THROTTLES:
-        bucket = session.get(LoginThrottle, keys[name])
+    for name, key in keys.items():
+        bucket = session.get(LoginThrottle, key)
         if bucket is None:
-            bucket = LoginThrottle(key=keys[name], attempts=0, expires_at=now + window)
+            bucket = LoginThrottle(key=key, attempts=0, expires_at=now + THROTTLES[name][1])
             session.add(bucket)
         bucket.attempts += 1
 
@@ -281,27 +380,42 @@ def hash_password(password: SecretStr) -> str:
         return HASHER.hash(password.get_secret_value())
 
 
-def own_credentials(session: Session, who: Identity, client: str) -> tuple[str, dict[str, str]]:
-    """First step of a password change: the current hash, behind the same sign-in limits."""
+def own_credentials(session: Session, who: Identity) -> tuple[str, dict[str, str]]:
+    """First step of confirming the signed-in user's current password: its hash, behind that
+    user's own limit. The session already names the account, so the sign-in counters, which
+    strangers can fill, play no part."""
     user = session.get(User, who.user_id) if who.user_id else None
     if user is None or not user.active:
         raise DataError(404, 'NOT_FOUND', 'User not found in this organization.')
-    keys = throttle_keys(user.username, client)
-    lock_sign_in(session, keys)
+    keys = {'confirm': digest(f'confirm|{user.id}')}
+    lock_sign_in(session, keys, user.id, 'password_check_throttled')
     return user.password_hash, keys
 
 
-def finish_password_change(session: Session, who: Identity, keys: dict[str, str], matched: str | None,
-                           new_hash: str, token: str) -> bool:
-    """Store the new hash if the current password matched; the user's other sessions end, this one stays."""
-    lock_sign_in(session, keys)
+def confirmed_user(session: Session, who: Identity, keys: dict[str, str], matched: str | None) -> User | None:
+    """Final step: the signed-in user, locked, if the password matched its current hash;
+    otherwise the failure is counted. A stolen session cannot guess the password freely."""
+    lock_sign_in(session, keys, who.user_id, 'password_check_throttled')
     user = session.scalar(select(User).where(User.id == who.user_id).with_for_update())
     if matched is None or user is None or not user.active or user.password_hash != matched:
-        count_failure(session, keys)  # A stolen session cannot guess the password freely.
-        return False
+        count_failure(session, keys)
+        logger.warning('password_check_failed user_id=%s', who.user_id)
+        return None
+    session.execute(delete(LoginThrottle).where(LoginThrottle.key == keys['confirm']))
+    return user
+
+
+def finish_password_change(session: Session, who: Identity, keys: dict[str, str], matched: str | None,
+                           new_hash: str, token: str) -> str | None:
+    """Store the new hash if the current password matched; the user's other sessions end, this
+    one stays. Returns this browser's device cookie for the new hash."""
+    user = confirmed_user(session, who, keys, matched)
+    if user is None:
+        return None
     user.password_hash = new_hash
     session.execute(delete(LoginSession).where(LoginSession.user_id == user.id, LoginSession.token_hash != digest(token)))
-    return True
+    logger.info('password_changed user_id=%s', user.id)
+    return device_mark(new_hash, secrets.token_urlsafe(16))
 
 
 def reset_password(session: Session, who: Identity, key: UUID, new_hash: str) -> None:
@@ -314,12 +428,13 @@ def reset_password(session: Session, who: Identity, key: UUID, new_hash: str) ->
         raise DataError(409, 'OWN_PASSWORD', 'Change your own password from Personal preferences.')
     user.password_hash = new_hash
     session.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
+    logger.info('password_reset by=%s target=%s', who.actor, user.id)
 
 
-def login(session: Session, data: LoginRequest, old_token: str | None, client: str = 'unknown') -> tuple[str, SessionRecord] | None:
+def login(session: Session, data: LoginRequest, old_token: str | None, client: str = 'unknown') -> tuple[str, str, SessionRecord] | None:
     """All three steps in the caller's transaction (first-use setup signs in the account it just created)."""
-    matched = verify_password(stored_credentials(session, data, client), data.password)
-    return record_login(session, data, client, matched, old_token)
+    stored, keys = stored_credentials(session, data, client)
+    return record_login(session, data, keys, verify_password(stored, data.password), old_token)
 
 
 def authenticate(session: Session, token: str | None, csrf_token: str | None, writing: bool, *, activity: bool = True) -> SessionRecord:

@@ -17,6 +17,7 @@ x-app-environment: &app-environment
   APP_MODE: ${APP_MODE:-local}
   PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8000}
   MAP_STYLE_URL: ${MAP_STYLE_URL:-https://tiles.openfreemap.org/styles/liberty}
+  MAP_ORIGINS: ${MAP_ORIGINS:-}
   VALHALLA_URL: ${VALHALLA_URL:-http://host.docker.internal:8002}
   ROUTING_DATASET: ${ROUTING_DATASET:-Geofabrik Ile-de-France downloaded 2026-09-22; static OSM speeds}
   GEOCODER_URL: ${GEOCODER_URL:-}

@@ -68,7 +68,7 @@ def initialize(session, settings, data: SetupRequest):
         reviewed=depot.location.reviewed, timezone=depot.timezone, kind='DEPOT', main=True))
     session.flush()
     create_user(session, owner, CreateUser(username=data.username, password=data.password,
-        display_name=data.display_name.strip(), role='admin', language=data.language))
+        display_name=data.display_name.strip(), role='admin', language=data.language), by='setup')
     return login(session, LoginRequest(username=data.username, password=data.password), None)
 
 
@@ -107,8 +107,8 @@ def onboarding_router():
     @api.post('/setup', response_model=SessionRecord, status_code=201, operation_id='completeSetup')
     def complete(data: SetupRequest, request: Request, response: Response):
         with Session(request.app.state.engine) as session, session.begin():
-            token, record = initialize(session, request.app.state.settings, data)
-        set_session_cookie(response, request.app.state.settings, token)
+            token, device, record = initialize(session, request.app.state.settings, data)
+        set_session_cookie(response, request.app.state.settings, token, device)
         return record
 
     return api

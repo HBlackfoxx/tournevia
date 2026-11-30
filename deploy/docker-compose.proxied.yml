@@ -44,6 +44,11 @@ services:
         source: ./nginx.proxied.conf
         target: /etc/nginx/nginx.conf
         read_only: true
+      # Which containers may state the visitor's address; see the file's own comment.
+      - type: bind
+        source: ${PROXY_TRUSTED_FILE:-./nginx.trusted-proxies.conf}
+        target: /etc/nginx/trusted-proxies.conf
+        read_only: true
     networks: [default, proxy]
     labels:
       - "traefik.enable=true"

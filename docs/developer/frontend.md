@@ -139,7 +139,9 @@ Adding a third language would mean a second locale file, a `Language` value, and
 `MAP_STYLE_URL` environment variable; OpenFreeMap Liberty by default). The basemap is decoration: if it
 fails to load, lists, forms and coordinate fields stay usable. Routes drawn on it are the actual road
 geometry returned by Valhalla, never straight lines presented as roads. To use another basemap, change
-`MAP_STYLE_URL`; no code change is needed if the style is a MapLibre style JSON served over HTTPS.
+`MAP_STYLE_URL`; no code change is needed if the style is a MapLibre style JSON served over HTTPS. If
+its tiles, fonts or sprites come from other hosts than the style itself, list them in `MAP_ORIGINS`,
+or the page's Content-Security-Policy blocks them.
 
 ## Tests
 

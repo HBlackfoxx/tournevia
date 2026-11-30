@@ -203,13 +203,15 @@ planning day is a date in Europe/Paris. Forms convert for display only. See
   setting columns of `organizations`, and delete source records only through three SQL functions
   (`remove_examples`, `delete_orders`, `delete_depot`). See `grant_statements` in
   [app/database_roles.py](../../backend/app/database_roles.py).
-- **Passwords** are hashed with Argon2id. Sign-in attempts are throttled per client address and per
-  username. Session tokens are stored as hashes.
+- **Passwords** are hashed with Argon2id. Failed sign-ins are counted per client address and per
+  username, or per browser once that browser has signed in to the account (`known_device` in
+  `auth.py`); sign-ins in progress are bounded (`sign_in_slot`). Changing users needs the
+  administrator's password again. Session tokens are stored as hashes.
 - **The calculation child** never receives database or setup secrets, and its error output never reaches
   users: only messages written by the application's own `EngineError` are shown.
 - **The browser** loads scripts only from its own origin (`content_security_policy` in `main.py`). The
-  map style and its tiles, glyphs and sprites may be fetched from the `MAP_STYLE_URL` origin and other
-  HTTPS hosts.
+  map style and its tiles, glyphs and sprites may be fetched from the `MAP_STYLE_URL` origin and the
+  origins listed in `MAP_ORIGINS`; the page can connect to no other host.
 - **Optional services stay private.** Valhalla and addok publish no ports in the Compose overlays.
 
 ## Limits

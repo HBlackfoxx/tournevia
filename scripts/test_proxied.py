@@ -33,6 +33,24 @@ try:
 except urllib.error.HTTPError as error:
     print(error.code)
 '''
+# A neighbour: a container on the proxy's network that skips the proxy and tells the site
+# itself that each of its 15 sign-in attempts comes from another visitor. Prints how many
+# reached the application (401) and how many nginx limited (429).
+NEIGHBOUR = '''
+import json, sys, urllib.error, urllib.request
+origin, name = sys.argv[1:3]
+codes = []
+for index in range(15):
+    request = urllib.request.Request('http://edge:8080/api/v1/session', method='POST',
+        data=json.dumps({'username': f'{name}-{index}', 'password': 'incorrect'}).encode(),
+        headers={'Host': 'localhost', 'Origin': origin, 'X-VRP-Request': '1', 'Content-Type': 'application/json',
+                 'X-Forwarded-For': f'198.51.100.{index + 1}'})
+    try:
+        codes.append(urllib.request.urlopen(request, timeout=10).status)
+    except urllib.error.HTTPError as error:
+        codes.append(error.code)
+print(codes.count(401), codes.count(429), len(codes))
+'''
 
 
 def free_port() -> int:
@@ -134,7 +152,37 @@ def main() -> None:
                 status = run(['docker', 'run', '--rm', '--network', network, args.image, 'python', '-c', OTHER_VISITOR,
                               traefik, origin, username]).strip()
                 assert status == '401', (username, status)
-        logs = run([*compose, 'logs', '--no-color'])
+
+            def neighbour(name: str) -> list[int]:
+                return [int(count) for count in run(['docker', 'run', '--rm', '--network', network, args.image, 'python', '-c',
+                                                     NEIGHBOUR, origin, name]).split()]
+            # By default every container on the proxy's network is believed about the visitor's address.
+            assert neighbour('tls-neighbour-believed') == [15, 0, 15]
+            # PROXY_TRUSTED_FILE naming the proxy alone: the same claims now all count as the neighbour's own address,
+            earlier_logs = run([*compose, 'logs', '--no-color'])  # Recreating the edge discards its log.
+            trusted = directory / 'trusted-proxies.conf'
+            trusted.write_text(f'set_real_ip_from {traefik};\n', encoding='utf-8')
+            os.environ['PROXY_TRUSTED_FILE'] = str(trusted)
+            run([*compose, 'up', '-d', '--no-build', '--wait', '--wait-timeout', '180'], timeout=240)
+            reached, limited, total = neighbour('tls-neighbour-ignored')
+            assert total == 15 and limited >= 1 and reached <= 11, (reached, limited)
+            # while visitors who come through the proxy are still told apart: one is limited, another is not.
+            for _attempt in range(60):
+                try:
+                    if client.get('/api/v1/ready').status_code == 200:
+                        break
+                except httpx.TransportError:
+                    pass
+                time.sleep(0.5)
+            else:
+                raise RuntimeError('The site did not come back through Traefik.')
+            burst = [client.post('/api/v1/session', json={'username': f'tls-narrow-{index}', 'password': 'incorrect'},
+                                 headers=write).status_code for index in range(30)]
+            assert 429 in burst and 401 in burst, burst
+            status = run(['docker', 'run', '--rm', '--network', network, args.image, 'python', '-c', OTHER_VISITOR,
+                          traefik, origin, 'tls-narrow-other']).strip()
+            assert status == '401', status
+        logs = earlier_logs + run([*compose, 'logs', '--no-color'])
         assert all(value not in logs for value in [password, site['token'], site['csrf'], site['canary'], *credentials.values()])
         assert 'request_id=' in logs
         # The edge refused the oversized upload itself, without passing it to the application.
@@ -142,6 +190,7 @@ def main() -> None:
         print('PASS: Traefik label discovery, trusted TLS through the proxy, HTTP-to-HTTPS redirect, no published application ports.', flush=True)
         print('PASS: shared login/cookies, CSRF, Host/Origin, body limit, security headers and log redaction behind the proxy.', flush=True)
         print('PASS: sign-in limits use each visitor address; forged forwarding headers are ignored.', flush=True)
+        print('PASS: with PROXY_TRUSTED_FILE naming the proxy, a neighbouring container cannot state visitor addresses.', flush=True)
     finally:
         if started:
             names = run(['docker', 'volume', 'ls', '--format', '{{.Name}}']).splitlines()

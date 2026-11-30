@@ -114,7 +114,7 @@ def jobs_router(settings:Settings):
         query=(select(Plan,*PLAN_TOTALS).options(load_only(*(getattr(Plan,k) for k in PlanSummary.model_fields)))
                .where(Plan.organization_id==who(request).organization_id,Plan.service_date==service_date))
         if status:query=query.where(Plan.status==status)
-        if search:query=query.where(or_(cast(Plan.id,String).startswith(search.strip().lower()),
+        if search:query=query.where(or_(cast(Plan.id,String).startswith(search.strip().lower(),autoescape=True),
                                         Plan.input_data['orders'].contains([{'data':{'external_id':search.strip()}}])))
         with Session(request.app.state.engine) as session:
             rows=session.execute(query.order_by(Plan.created_at.desc(),Plan.id).limit(limit).offset(offset)).all()

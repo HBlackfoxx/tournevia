@@ -743,7 +743,10 @@ export interface paths {
         /** Read Session */
         get: operations["getSession"];
         put?: never;
-        /** Sign In */
+        /**
+         * Sign In
+         * @description Sign in. Answers 503 `SIGN_IN_BUSY` while too many sign-ins are in progress.
+         */
         post: operations["login"];
         /** Logout */
         delete: operations["logout"];
@@ -799,7 +802,10 @@ export interface paths {
         /** Users */
         get: operations["listUsers"];
         put?: never;
-        /** Add User */
+        /**
+         * Add User
+         * @description Create an account in this company. Needs the acting administrator's `current_password`.
+         */
         post: operations["createUser"];
         delete?: never;
         options?: never;
@@ -819,6 +825,7 @@ export interface paths {
         /**
          * Reset User Password
          * @description Set a new password for another user of this company; their sessions end.
+         *     Needs the acting administrator's `current_password`.
          */
         post: operations["resetUserPassword"];
         delete?: never;
@@ -835,7 +842,11 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Change User */
+        /**
+         * Change User
+         * @description Change a user's name, role or active state; their sessions end.
+         *     Needs the acting administrator's `current_password`.
+         */
         put: operations["updateUser"];
         post?: never;
         delete?: never;
@@ -1054,31 +1065,6 @@ export interface components {
              * @default 15
              */
             safety_margin_minutes: number;
-        };
-        /** CreateUser */
-        CreateUser: {
-            /** Username */
-            username: string;
-            /**
-             * Password
-             * Format: password
-             */
-            password: string;
-            /** Display Name */
-            display_name: string;
-            /**
-             * Role
-             * @default planner
-             * @enum {string}
-             */
-            role: "admin" | "planner";
-            /**
-             * Language
-             * @description Interface language of the new account.
-             * @default en
-             * @enum {string}
-             */
-            language: "en" | "fr";
         };
         /**
          * CustomerInput
@@ -1490,6 +1476,37 @@ export interface components {
              */
             password: string;
         };
+        /** NewUser */
+        NewUser: {
+            /** Username */
+            username: string;
+            /**
+             * Password
+             * Format: password
+             */
+            password: string;
+            /** Display Name */
+            display_name: string;
+            /**
+             * Role
+             * @default planner
+             * @enum {string}
+             */
+            role: "admin" | "planner";
+            /**
+             * Language
+             * @description Interface language of the new account.
+             * @default en
+             * @enum {string}
+             */
+            language: "en" | "fr";
+            /**
+             * Current Password
+             * Format: password
+             * @description The password of the administrator making this change.
+             */
+            current_password: string;
+        };
         /** NextIdentifier */
         NextIdentifier: {
             /**
@@ -1745,6 +1762,12 @@ export interface components {
         };
         /** PasswordReset */
         PasswordReset: {
+            /**
+             * Current Password
+             * Format: password
+             * @description The password of the administrator making this change.
+             */
+            current_password: string;
             /**
              * New Password
              * Format: password
@@ -2321,8 +2344,8 @@ export interface components {
              */
             reason: "NO_COMPATIBLE_VEHICLE" | "NO_ROAD_NEAR_PIN" | "NO_ROUTE_IN_DATASET" | "SOLVER_UNASSIGNED" | "MANUALLY_UNASSIGNED";
         };
-        /** UpdateUser */
-        UpdateUser: {
+        /** UserChange */
+        UserChange: {
             /** Display Name */
             display_name: string;
             /**
@@ -2332,6 +2355,12 @@ export interface components {
             role: "admin" | "planner";
             /** Active */
             active: boolean;
+            /**
+             * Current Password
+             * Format: password
+             * @description The password of the administrator making this change.
+             */
+            current_password: string;
         };
         /** UserRecord */
         UserRecord: {
@@ -7761,6 +7790,15 @@ export interface operations {
                     "application/json": components["schemas"]["SourceProblem"];
                 };
             };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
         };
     };
     logout: {
@@ -8062,7 +8100,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateUser"];
+                "application/json": components["schemas"]["NewUser"];
             };
         };
         responses: {
@@ -8224,7 +8262,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateUser"];
+                "application/json": components["schemas"]["UserChange"];
             };
         };
         responses: {
