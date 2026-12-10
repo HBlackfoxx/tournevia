@@ -35,8 +35,8 @@ into another company's data; the two most serious ones were ways to deny service
 - The launchers accept an emptied `SETUP_TOKEN`; the guide now says to empty it after
   setup, and that a backup without `--encrypt-to` is plaintext.
 - **Dependencies updated.** The image builds the frontend with Node 26 and runs
-  FastAPI 0.165.0 (Starlette 1.10.0), SQLAlchemy 2.1.9, pydantic 2.14.3,
-  psycopg 3.3.9, uvicorn 0.54.0, Alembic 1.20.1, pydantic-settings 2.16.3 and
+  FastAPI 0.165.0 (Starlette 1.10.0), SQLAlchemy 2.1.9, pydantic 2.14.4,
+  psycopg 3.3.9, uvicorn 0.55.0, Alembic 1.20.1, pydantic-settings 2.16.4 and
   React 19.3.1. FastAPI now installs `opentelemetry-api`
   (Apache-2.0); no OpenTelemetry SDK or exporter is installed. The development
   linter is eslint 10.16.0, which clears an advisory in its `minimatch` dependency
