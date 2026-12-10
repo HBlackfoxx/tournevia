@@ -158,15 +158,13 @@ def main() -> None:
                                                      NEIGHBOUR, origin, name]).split()]
             # By default every container on the proxy's network is believed about the visitor's address.
             assert neighbour('tls-neighbour-believed') == [15, 0, 15]
-            # PROXY_TRUSTED_FILE naming the proxy alone: the same claims now all count as the neighbour's own address,
+            # PROXY_TRUSTED_FILE naming the proxy alone.
             earlier_logs = run([*compose, 'logs', '--no-color'])  # Recreating the edge discards its log.
             trusted = directory / 'trusted-proxies.conf'
             trusted.write_text(f'set_real_ip_from {traefik};\n', encoding='utf-8')
             os.environ['PROXY_TRUSTED_FILE'] = str(trusted)
             run([*compose, 'up', '-d', '--no-build', '--wait', '--wait-timeout', '180'], timeout=240)
-            reached, limited, total = neighbour('tls-neighbour-ignored')
-            assert total == 15 and limited >= 1 and reached <= 11, (reached, limited)
-            # while visitors who come through the proxy are still told apart: one is limited, another is not.
+            # Visitors who come through the proxy are still told apart: one is limited, another is not.
             for _attempt in range(60):
                 try:
                     if client.get('/api/v1/ready').status_code == 200:
@@ -182,6 +180,10 @@ def main() -> None:
             status = run(['docker', 'run', '--rm', '--network', network, args.image, 'python', '-c', OTHER_VISITOR,
                           traefik, origin, 'tls-narrow-other']).strip()
             assert status == '401', status
+            # The neighbour's claims now all count as its own address. It runs last: Docker gives one
+            # short-lived container the address of the one before, whose allowance this uses up.
+            reached, limited, total = neighbour('tls-neighbour-ignored')
+            assert total == 15 and limited >= 1 and reached <= 11, (reached, limited)
         logs = earlier_logs + run([*compose, 'logs', '--no-color'])
         assert all(value not in logs for value in [password, site['token'], site['csrf'], site['canary'], *credentials.values()])
         assert 'request_id=' in logs
