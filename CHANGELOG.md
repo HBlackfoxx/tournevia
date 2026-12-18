@@ -4,7 +4,7 @@ What changed for the people who use, install or build on Tournevia. Before 1.0, 
 minor version may change the API, the file formats or the settings; each entry says
 what an existing installation has to do.
 
-## Unreleased
+## 0.9.0 — 18 December 2026
 
 Hardening from a code review of sign-in, accounts and deployment. No finding was a way
 into another company's data; the two most serious ones were ways to deny service.
