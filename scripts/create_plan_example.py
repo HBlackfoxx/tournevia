@@ -6,6 +6,7 @@ the native solver, so run it in the engine-test image; see examples/README.md.
 The output stays SYNTHETIC and DRAFT: it is a contract example, not dispatch data.
 """
 import argparse
+from datetime import date
 import json
 from pathlib import Path
 import sys
@@ -14,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 
 from app.config import Settings
-from app.jobs import JobRecord, PlanRecord
-from app.planning import PlanningInput
+from app.jobs import JobRecord, LeftOut, PlanRecord
+from app.planning import PlanningInput, VehicleSource
 from app.routing import EngineError, Valhalla
 from app.spike import calculate
 
@@ -29,15 +30,20 @@ def read(name: str) -> dict:
 
 def example_inputs() -> tuple[PlanningInput, JobRecord]:
     request, job = read('optimization-request'), JobRecord.model_validate(read('job'))
+    day = date.fromisoformat(request['service_date'])
     def owned(key, name):
-        return {'id': key, 'organization_id': str(job.organization_id), 'version': 1, 'data': read(name)}
+        data = read(name)
+        if 'hours' in data:  # A saved vehicle's weekly hours; a calculation uses those of its day.
+            data = VehicleSource.model_validate(data).on(day).model_dump(mode='json')
+        return {'id': key, 'organization_id': str(job.organization_id), 'version': 1, 'data': data}
     inputs = PlanningInput.model_validate({
         'organization_id': job.organization_id, 'data_kind': 'SYNTHETIC', 'service_date': request['service_date'],
-        'depot': owned(DEPOT_ID, 'depot'),
+        'depot': {**owned(DEPOT_ID, 'depot'), 'main': True},
         'vehicles': [owned(key, name) for key, name in zip(request['vehicle_ids'], ['vehicle', 'vehicle-van'], strict=True)],
         'orders': [owned(key, name) for key, name in zip(request['order_ids'], ['order', 'order-second'], strict=True)],
         'routing_policy': request['routing_policy'], 'objective': request['objective'],
-        'solver_time_limit_seconds': request['solver_time_limit_seconds']})
+        'solver_time_limit_seconds': request['solver_time_limit_seconds'],
+        'safety_margin_seconds': 900})  # A new company's 15 minutes.
     return inputs, job
 
 
@@ -57,7 +63,8 @@ def main() -> None:
     plan = PlanRecord(id=job.plan_id, organization_id=job.organization_id, version=1, service_date=inputs.service_date,
                       created_at=job.finished_at, updated_at=job.finished_at, status='DRAFT', validation=result.validation,
                       result_stale=False, active_job_id=None, finalized_at=None, input_data=inputs, result=result,
-                      edit_error=None, sources_current=True)
+                      edit_error=None, sources_current=True, changed_sources=[], has_previous_result=False,
+                      left_out=LeftOut(count=0, without_reviewed_point=0, deliveries=[]))
     sys.stdout.write(json.dumps(plan.model_dump(mode='json'), indent=2, ensure_ascii=False) + '\n')
 
 

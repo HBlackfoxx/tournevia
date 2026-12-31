@@ -504,16 +504,19 @@ the ordinary tile count, and spatial ordering is retained when no work is omitte
 Each group of up to four requests finishes before the next begins, and small
 depot-only rectangles run last. This avoids internal queue buildup observed when
 replacing individual completed requests. All
-responses retain their directed indexes and the shared 120-second deadline;
-HTTP requests remain limited to ten seconds. No workload constraint was relaxed.
+responses retain their directed indexes and one shared deadline: 120 seconds for the
+whole job and ten for one request when this was measured (see
+[routing and validation](04-routing-and-validation.md) for the current limits). No
+workload constraint was relaxed.
 
 Manual edits route only the requested legs, without an all-pairs matrix or solver.
 Road failures reject recalculation. Independent geometry, schedule, capacity,
 equipment, limits and cost checks remain; invalid sequences are fixable drafts.
 The fixed benchmark baselines now use this same application function. Their
-assignments, pins and objective metrics are unchanged. Manual recalculation starts
-at vehicle availability, as the UI states, so waiting and elapsed operating costs
-can differ from an optimized departure schedule.
+assignments, pins and objective metrics are unchanged. A manual recalculation
+leaves at the vehicle's start of availability, or later only by as much as removes
+waiting while every window is still met, so waiting and elapsed operating costs can
+differ from those of an optimized sequence.
 
 The rejected configurations explain the selected limits. A 512-iteration candidate
 failed six existing batch comparisons and 1024 failed four. The original 41-point

@@ -69,7 +69,7 @@ FastAPI, Pydantic 2 and pydantic-settings, SQLAlchemy 2 with psycopg 3, Alembic,
 | [retention.py](../../backend/app/retention.py) | Operator commands to purge old calculations and erase one delivery's, customer's or account's personal data. |
 
 Database migrations live in [backend/migrations/versions/](../../backend/migrations/versions/), numbered
-`0001` to `0017`. Benchmarks live in [backend/benchmarks/](../../backend/benchmarks/).
+`0001` to `0018`. Benchmarks live in [backend/benchmarks/](../../backend/benchmarks/).
 
 ## How a handler is written
 
@@ -144,7 +144,7 @@ the calculation child. It reports its stage through `on_stage`, which the worker
    starts or ends stops the calculation with an `EngineError` naming the vehicles. It then requests the directed duration and distance matrix in
    batches (`Valhalla.matrix`). Time windows are passed as bounds so that pairs that can never follow each
    other are skipped. A cell the engine cannot fill stays `None`: it means "no usable connection",
-   never zero.
+   never zero. The company's extra travel time is added to every duration here, and to every leg in step 5.
 3. **Mapping, `prepare`** in [optimization.py](../../backend/app/optimization.py). Builds VROOM's JSON:
    one job per delivery (location, five-dimension delivery amount, service time, skills, priority, time
    window shortened by the company's safety margin), one vehicle per vehicle (profile, start and end,
@@ -179,7 +179,8 @@ requested assignment, checks that every assigned pin has a road the truck can us
 `PlanningInput` is the complete, self-contained description of one calculation: the organization, data
 kind (`SYNTHETIC` for sample workspaces, `ROUTED` for a company), service date, main depot and the other
 places used, vehicles as they are that day (`VehicleInput` with a dated `available_window`), deliveries,
-routing policy, objective (`TRAVEL_TIME` or `MODELED_TRAVEL_COST`), solver budget and safety margin.
+routing policy, objective (`TRAVEL_TIME` or `MODELED_TRAVEL_COST`), solver budget, safety margin
+and extra travel time.
 Times inside the calculation are integer seconds since midnight of the service date in Europe/Paris
 (`inputs.seconds(...)`).
 
@@ -211,7 +212,7 @@ The worker only runs on Linux (it uses `prctl` and `resource`). On Windows or ma
 - Tables are declared with SQLAlchemy 2 typed mappings in the module that owns them (`accounts.py`,
   `fleet.py`, `records.py`, `jobs.py`). [migrations/env.py](../../backend/migrations/env.py) imports them.
 - Migrations are written by hand, one file per change, with readable revision ids such as
-  `0017_safety_margin`. They are applied by setup as the migration owner, before the API starts. The API
+  `0018_travel_times`. They are applied by setup as the migration owner, before the API starts. The API
   never migrates.
 - `SCHEMA_REVISION` in [main.py](../../backend/app/main.py) must equal the newest revision:
   `/api/v1/ready`, the backup command and the metrics all compare the database against it.

@@ -10,7 +10,7 @@ import time
 from uuid import UUID
 
 from app.planning import PlanningInput, Truck
-from app.routing import Deadline, EngineError, Matrix, coordinates
+from app.routing import Deadline, DeadlineExceeded, EngineError, Matrix, coordinates
 
 UINT32 = 2**32 - 1
 INT64 = 2**63 - 1
@@ -117,8 +117,8 @@ def run_vroom(payload: dict, budget: int, deadline: Deadline, executable: str = 
     # Search for less time rather than be killed when matrices used most of the job deadline.
     budget = min(budget, int(deadline.remaining()) - SOLVER_EXIT_MARGIN_SECONDS)
     if budget < 1:
-        raise EngineError('Too little of the job deadline remains for the solver. Select fewer deliveries or ask the '
-                          'operator to raise JOB_TIMEOUT_SECONDS.')
+        raise DeadlineExceeded('Too little of the job deadline remains for the solver. Select fewer deliveries or ask the '
+                               'operator to raise JOB_TIMEOUT_SECONDS.')
     import resource
     from app.processes import die_with_parent
     parent_pid = os.getpid()
@@ -138,7 +138,7 @@ def run_vroom(payload: dict, budget: int, deadline: Deadline, executable: str = 
                 stop = min(deadline.end, time.monotonic() + budget + SOLVER_EXIT_MARGIN_SECONDS)
                 while process.poll() is None:
                     if time.monotonic() >= stop:
-                        raise EngineError('Solver process deadline exceeded.')
+                        raise DeadlineExceeded('Solver process deadline exceeded.')
                     if any((path / name).stat().st_size > 4_000_000 for name in ('stdout', 'stderr')):
                         raise EngineError('Solver output exceeds budget.')
                     time.sleep(0.02)

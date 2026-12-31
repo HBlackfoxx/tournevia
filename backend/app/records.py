@@ -1,6 +1,8 @@
 """Owned source records and transactional edits; no record history or client ownership."""
 from datetime import date
+import re
 from typing import Literal
+import unicodedata
 from uuid import UUID, uuid4
 
 from pydantic import Field
@@ -208,6 +210,23 @@ def same_point(a: dict, b: dict) -> bool:
     return all(a[k] == b[k] for k in ('latitude', 'longitude'))
 
 
+def address_key(address: str) -> str:
+    """An address without its case, accents, punctuation or spacing."""
+    plain = unicodedata.normalize('NFKD', address.casefold())
+    return ' '.join(re.findall(r'\w+', ''.join(c for c in plain if not unicodedata.combining(c))))
+
+
+def same_address(a: str, b: str) -> bool:
+    return address_key(a) == address_key(b)
+
+
+def point_in_doubt(old: dict, new: dict) -> bool:
+    """Whether a saved point may no longer be the right entrance: the address is another one, or the
+    delivery names another customer. (Naming a customer for the first time, or none any more, moves nothing.)"""
+    before, after = old.get('customer'), new.get('customer')
+    return not same_address(old['address'], new['address']) or bool(before and after and before != after)
+
+
 def find_customer(session: Session, owner: UUID, code: str) -> Customer:
     customer = session.scalar(select(Customer).where(Customer.organization_id == owner, Customer.identifier == code))
     if customer is None:
@@ -240,16 +259,28 @@ def write_record(session: Session, owner: UUID, data: VehicleSource | OrderInput
     value = data.model_dump(mode='json')
     if table in (Order, Customer) and value['location'] is not None:
         old = current.data.get('location') if current else None
-        if old is None or not same_point(value['location'], old):
+        # A review is of one point for one address: a new point, or another address or customer, needs its own.
+        if old is None or not same_point(value['location'], old) or point_in_doubt(current.data, value):
             value['location']['reviewed'] = False
     if table is Order and data.customer:
         # A delivery takes its customer's entrance, and that entrance's review, when it has no
         # point of its own or the very same one; any other point stays its own to review.
-        entrance = find_customer(session, owner, data.customer).data.get('location')
+        customer = find_customer(session, owner, data.customer).data
+        entrance, before = customer.get('location'), current.data if current else {}
+        old = before.get('location')
+        at_customer = same_address(value['address'], customer['address'])
+        # An address that moves away from that of the customer it still names makes the entrance a guess.
+        left = not at_customer and before.get('customer') == data.customer and point_in_doubt(before, value)
         if entrance and value['location'] is None:
             value['location'] = dict(entrance)
+            if left or (old and not at_customer and before.get('customer') == data.customer):  # Or its own point was removed.
+                value['location']['reviewed'] = False
         elif entrance and same_point(value['location'], entrance):
-            value['location']['reviewed'] = entrance['reviewed']
+            stays = before.get('customer') == data.customer and old and same_point(value['location'], old)
+            # A delivery reviewed at this very point for this address keeps its own review.
+            kept = value['location']['reviewed'] and old['reviewed']
+            if at_customer or not (stays or left):
+                value['location']['reviewed'] = entrance['reviewed'] or kept
     if current is None:
         current = table(organization_id=owner, identifier=identifier(data), data=value, version=1)
         session.add(current)
@@ -378,7 +409,9 @@ def write_depot(session: Session, owner: UUID, data: DepotInput, version: int, k
         raise DataError(422, 'MAIN_DEPOT_KIND', 'The main depot is a depot. Make another depot the main depot first.')
     if data.kind == 'PLACE' and row.kind == 'DEPOT' and (users := named_by(session, owner, row.code, vehicles=False)):
         raise DataError(409, 'DEPOT_IN_USE', 'Deliveries ship from this depot. Choose another depot for them first.', users)
-    moved = (row.latitude, row.longitude) != (data.location.latitude, data.location.longitude)
+    # Another point, or another address for the same point, needs its own review.
+    moved = ((row.latitude, row.longitude) != (data.location.latitude, data.location.longitude)
+             or not same_address(row.address, data.address))
     row.code, row.name, row.kind, row.address, row.timezone = data.code, data.name, data.kind, data.address, data.timezone
     row.latitude, row.longitude = data.location.latitude, data.location.longitude
     row.reviewed = False if moved else data.location.reviewed

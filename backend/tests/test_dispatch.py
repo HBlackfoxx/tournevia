@@ -1,20 +1,22 @@
 """Ready/export safeguards on routed plans: conflicting Ready plans, re-validation, source drift, CSV layout and route sheets."""
 import csv
 import io
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import uuid4
 
+from alembic import command
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.edits import EXPORT_COLUMNS, PLANNING_NOTICE, FinalizeRequest, export_csv, finalize, route_sheets
+from app.edits import (EXPORT_COLUMNS, PLANNING_NOTICE, SOURCES_CHANGED_MESSAGE, EditRequest, FinalizeRequest, export_csv, fail_work,
+                       finalize, route_sheets, source_change, submit_edit, return_to_draft)
 from app.fleet import Depot, depot_record
-from app.jobs import Job, Plan, now
+from app.jobs import Job, Plan, now, save_result
 from app.main import create_app
-from app.planning import DIMENSIONS, Draft, Leg, PlanningInput, Route, Stop, Unassigned
-from app.records import DataError, Order
+from app.planning import DAYS, DIMENSIONS, Draft, Leg, OrderInput, PlanningInput, Route, Stop, Unassigned
+from app.records import DataError, Order, Vehicle, write_record
 from app.routing import coordinates, meters
 from app.spike import points_and_profiles
 from app.validation import validate
@@ -175,8 +177,162 @@ def test_plan_detail_reports_whether_its_sources_are_current(database):
     with TestClient(create_app(settings), base_url='http://localhost:8000') as client:
         assert client.get(f'/api/v1/plans/{plan}').json()['sources_current'] is True
         with Session(engine) as session, session.begin():
-            session.get(Order, inputs.orders[0].id).version += 1
-        assert client.get(f'/api/v1/plans/{plan}').json()['sources_current'] is False
+            row = session.get(Order, inputs.orders[0].id)
+            row.data, row.version = {**row.data, 'address': '1 Place Fictive, Versailles'}, row.version + 1
+        found = client.get(f'/api/v1/plans/{plan}').json()
+        assert (found['sources_current'], found['changed_sources']) == (False, [inputs.orders[0].data.external_id])
+
+
+def test_a_ready_plan_survives_changes_that_do_not_touch_its_day(database):
+    engine, _, settings = database
+    inputs = snapshot(database)
+    plan = routed_plan(database, inputs, {0: compatible(inputs, 0, 2)})
+    version = ready(database, plan, 1).version
+    truck, order = inputs.vehicles[0], inputs.orders[0]
+    day = inputs.service_date
+
+    def change(table, key, **fields):
+        with Session(engine) as session, session.begin():
+            row = session.get(table, key)
+            row.data, row.version = {**row.data, **fields}, row.version + 1
+
+    def problem():
+        with Session(engine) as session:
+            return source_change(session, inputs.organization_id, inputs)
+
+    with Session(engine) as session:
+        hours = session.get(Vehicle, truck.id).data['hours']
+    other = DAYS[(day.weekday() + 1) % 7]
+    # Another weekday's hours, a day off on another date, and a delivery saved again as it was.
+    change(Vehicle, truck.id, hours={**hours, other: None}, exceptions=[{'date': str(day + timedelta(days=30)), 'hours': None}])
+    change(Order, order.id)
+    assert problem() is None and export(database, plan, version)[1] == version
+    # What the plan does use: this day's hours, a day off that day, the truck itself.
+    for fields in ({'hours': {**hours, DAYS[day.weekday()]: {'start': '09:00', 'end': '12:00'}}},
+                   {'hours': hours, 'exceptions': [{'date': str(day), 'hours': None}]}, {'exceptions': [], 'active': False}):
+        change(Vehicle, truck.id, **fields)
+        assert problem() == (SOURCES_CHANGED_MESSAGE, [truck.data.fleet_number])
+        with pytest.raises(DataError) as error:
+            export(database, plan, version)
+        assert (error.value.code, error.value.identifiers) == ('SOURCE_CHANGED', [truck.data.fleet_number])
+    change(Vehicle, truck.id, active=True)
+    assert problem() is None
+
+
+def test_a_failed_change_of_a_ready_plan_leaves_routes_that_can_be_marked_ready_again(database):
+    engine, _, settings = database
+    inputs = snapshot(database)
+    keys = compatible(inputs, 0, 2)
+    plan = routed_plan(database, inputs, {0: keys})
+    version = ready(database, plan, 1).version
+    edit = EditRequest(routes=[{'vehicle_id': inputs.vehicles[0].id, 'order_ids': keys[::-1]}],
+                       unassigned_order_ids=[o.id for o in inputs.orders if o.id not in keys])
+    with Session(engine) as session, session.begin():
+        job = submit_edit(session, settings.demo_organization_id, plan, edit, version, 'edit')
+    with Session(engine) as session, session.begin():
+        fail_work(session, session.get(Job, job.id), 'ENGINE_TIMEOUT', 'The routing service took too long.')
+    with TestClient(create_app(settings), base_url='http://localhost:8000') as client:
+        found = client.get(f'/api/v1/plans/{plan}').json()
+    assert (found['status'], found['validation'], found['result_stale']) == ('DRAFT', 'PASS', False)
+    assert found['edit_error']['code'] == 'ENGINE_TIMEOUT' and not found['has_previous_result']
+    again = ready(database, plan, found['version'])
+    assert again.status == 'READY' and again.edit_error is None
+    assert [s.order_id for s in again.result.routes[0].stops] == keys
+
+
+def test_the_migration_gives_plans_of_a_failed_change_their_saved_state_back(database):
+    engine, config, _ = database
+    inputs = snapshot(database)
+    keys = compatible(inputs, 0, 2)
+    failed, waiting, passing = (routed_plan(database, inputs, {0: keys}) for _ in range(3))
+    with Session(engine) as session, session.begin():
+        # As 0.9.0 left a plan whose last change failed, and as any version keeps one still being recalculated.
+        old, busy, job = session.get(Plan, failed), session.get(Plan, waiting), session.scalar(select(Job.id))
+        old.validation, old.result_stale = 'FAIL', True
+        old.edit_error = {'code': 'ENGINE_FAILED', 'message': 'No road.', 'request_id': 'r', 'details': []}
+        busy.validation, busy.result_stale, busy.active_job_id = 'PENDING', True, job
+    engine.dispose()
+    command.downgrade(config, '0017_safety_margin')
+    command.upgrade(config, 'head')
+    with Session(engine) as session:
+        state = {row.id: (row.validation, row.result_stale) for row in session.scalars(select(Plan))}
+    assert state == {failed: ('PASS', False), waiting: ('PENDING', True), passing: ('PASS', False)}
+    assert ready(database, failed, 1).status == 'READY'
+
+
+def test_the_routes_a_change_replaced_can_be_put_back_once_and_again(database):
+    engine, _, settings = database
+    inputs = snapshot(database)
+    keys = compatible(inputs, 0, 2)
+    plan = routed_plan(database, inputs, {0: keys})
+    edit = EditRequest(routes=[{'vehicle_id': inputs.vehicles[0].id, 'order_ids': keys[::-1]}],
+                       unassigned_order_ids=[o.id for o in inputs.orders if o.id not in keys])
+    with TestClient(create_app(settings), base_url='http://localhost:8000') as client:
+        def restore(version):
+            return client.post(f'/api/v1/plans/{plan}/restore-previous', headers={**WRITE, 'If-Match': f'"{version}"'})
+        order_of = lambda record: [s['order_id'] for s in record['result']['routes'][0]['stops']]
+        nothing = restore(1)
+        assert nothing.status_code == 409 and nothing.json()['code'] == 'NO_PREVIOUS_RESULT'
+        with Session(engine) as session, session.begin():
+            job = submit_edit(session, settings.demo_organization_id, plan, edit, 1, 'edit')
+        assert restore(2).json()['code'] == 'PLAN_BUSY'
+        with Session(engine) as session, session.begin():
+            row = session.get(Job, job.id)
+            row.status, row.stage, row.started_at = 'RUNNING', 'ROUTE', now()
+            session.flush()
+            changed = Draft.model_validate(session.get(Plan, plan).result)
+            changed.routes = [route(inputs, 0, keys[::-1])]
+            save_result(session, job.id, changed)
+        saved = client.get(f'/api/v1/plans/{plan}').json()
+        assert order_of(saved) == [str(k) for k in keys[::-1]] and saved['has_previous_result']
+        version = ready(database, plan, saved['version']).version
+        assert restore(saved['version']).status_code == 412 and client.post(f'/api/v1/plans/{plan}/restore-previous', headers=WRITE).status_code == 428
+        # Going back returns a Ready plan to Draft; it is validated again before it can be Ready.
+        back = restore(version)
+        assert back.status_code == 200 and back.headers['etag'] == f'"{version + 1}"'
+        assert order_of(back.json()) == [str(k) for k in keys]
+        assert (back.json()['status'], back.json()['validation'], back.json()['finalized_at']) == ('DRAFT', 'PASS', None)
+        assert ready(database, plan, version + 1).status == 'READY'
+        # Going back once more undoes it.
+        assert order_of(restore(version + 2).json()) == [str(k) for k in keys[::-1]]
+
+
+def test_a_plan_names_the_active_deliveries_of_its_day_that_nobody_drives(database):
+    engine, _, settings = database
+    inputs = snapshot(database)
+    first_orders, owner = compatible(inputs, 0, 2), inputs.organization_id
+
+    def add(external_id, **changes):
+        data = OrderInput.model_validate({**inputs.orders[0].data.model_dump(mode='json'), 'external_id': external_id, **changes})
+        with Session(engine) as session, session.begin():
+            row = write_record(session, owner, data)
+            session.get(Order, row.id).data = data.model_dump(mode='json')  # Keeps its review, unlike a new point.
+            return row.id
+
+    extra = add('EXTRA-1')
+    add('EXTRA-2', location=None)
+    add('CANCELLED', active=False)
+    add('TOMORROW', service_date=str(inputs.service_date + timedelta(days=1)), time_window={
+        'start': (inputs.orders[0].data.time_window.start + timedelta(days=1)).isoformat(),
+        'end': (inputs.orders[0].data.time_window.end + timedelta(days=1)).isoformat()})
+    plan = routed_plan(database, inputs, {0: first_orders})
+    with TestClient(create_app(settings), base_url='http://localhost:8000') as client:
+        left = lambda: client.get(f'/api/v1/plans/{plan}').json()['left_out']
+        assert left() == {'count': 2, 'without_reviewed_point': 1, 'deliveries': ['EXTRA-1', 'EXTRA-2']}
+        with Session(engine) as session:
+            row = session.get(Order, extra)
+            other_order = {'id': str(row.id), 'organization_id': str(owner), 'version': row.version, 'data': row.data}
+        other = PlanningInput.model_validate({**inputs.model_dump(mode='json'), 'orders': [other_order]})
+        # A Ready plan of the same vehicle drives one of them, but would return to Draft for this plan.
+        same_vehicle = routed_plan(database, other, {0: [extra]})
+        ready(database, same_vehicle, 1)
+        assert left()['deliveries'] == ['EXTRA-1', 'EXTRA-2']
+        with Session(engine) as session, session.begin():
+            return_to_draft(session.get(Plan, same_vehicle))
+        # Another Ready plan of the day, with its own vehicle, drives it.
+        ready(database, routed_plan(database, other, {1: [extra]}), 1)
+        assert left() == {'count': 1, 'without_reviewed_point': 1, 'deliveries': ['EXTRA-2']}
+        assert ready(database, plan, 1).left_out.count == 1
 
 
 def test_export_carries_the_full_schedule_in_paris_time_and_a_spreadsheet_layout(database):
@@ -286,7 +442,8 @@ def test_route_sheets_give_each_vehicle_its_places_stops_and_times_once_the_plan
         assert client.get(f'/api/v1/plans/{uuid4()}/sheets', headers={'If-Match': '"1"'}).status_code == 404
     # A source changed after Ready: the sheets wait for a fresh calculation, like the CSV file.
     with Session(engine) as session, session.begin():
-        session.get(Order, first[0]).version += 1
+        row = session.get(Order, first[0])
+        row.data, row.version = {**row.data, 'instructions': 'New door code.'}, row.version + 1
     with pytest.raises(DataError) as error:
         sheets(database, plan, version)
     assert error.value.code == 'SOURCE_CHANGED'

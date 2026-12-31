@@ -141,7 +141,7 @@ stateDiagram-v2
   [*] --> DRAFT: calculation saved
   DRAFT --> DRAFT: edit queued (validation PENDING, result stale)
   DRAFT --> READY: finalize (validation PASS, sources unchanged)
-  READY --> DRAFT: any edit
+  READY --> DRAFT: any edit, or going back to the previous routes
   READY --> READY: CSV export, route sheets
 ```
 
@@ -151,9 +151,12 @@ result, a `version` integer, `status` (`DRAFT` or `READY`) and `validation` (`PE
 
 - **Edit** (`submit_edit` in [app/edits.py](../../backend/app/edits.py)): requires `If-Match` with the
   plan version and an `Idempotency-Key`. It increments the version, returns the plan to `DRAFT`, marks the
-  result stale and queues an `EDIT` job. Only one edit may be active per plan.
-- **Finalize** (`finalize`): requires the current version, source records that have not changed since
-  the calculation, a passing validation that it runs again on the saved inputs, a company workspace (plans of
+  result stale and queues an `EDIT` job. Only one edit may be active per plan. When the job succeeds, the
+  replaced result is kept in `previous_result` (one, not a history); when it fails, the plan gets the
+  validation of its untouched result back and reports `edit_error`.
+- **Go back** (`restore_previous`): swaps `result` and `previous_result` and returns the plan to `DRAFT`.
+- **Finalize** (`finalize`): requires the current version, source records whose content has not changed
+  since the calculation (`source_change`; a vehicle is compared as it works that day), a passing validation that it runs again on the saved inputs, a company workspace (plans of
   a sample workspace, `SYNTHETIC`, are never operational), and explicit acceptance when deliveries are unassigned. When
   another READY plan for the day already dispatches some of the same vehicles or deliveries, it refuses
   unless the dispatcher asks to replace it; the other plan then returns to `DRAFT`.
@@ -187,7 +190,8 @@ Depots and other places are different: the `depots` table has real columns (code
 latitude, longitude, reviewed, time zone, kind, main, example) and a `version`. A new depot field needs
 a migration.
 
-Company settings are real columns on `organizations` (address lookup, delivery numbering, safety margin)
+Company settings are real columns on `organizations` (address lookup, delivery numbering, safety margin,
+extra travel time)
 and do need a migration.
 
 Units are fixed integers everywhere in the API and the database: millimetres, kilograms, cubic

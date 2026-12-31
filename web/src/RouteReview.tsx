@@ -7,6 +7,7 @@ import {
   formatNumber,
   grossWeight,
   isTight,
+  LONG_DAY_SECONDS,
   kilograms,
   kilometres,
   margin,
@@ -16,7 +17,7 @@ import {
 } from './format';
 import { equipmentList } from './equipment';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError, sessionExpired, type EditRequest, type Job, type Plan } from './api';
+import { api, ApiError, refused, sessionExpired, type EditRequest, type Job, type Plan } from './api';
 import { MapPanel, type MapPoint, type MapRoute } from './MapPanel';
 import { PageActions } from './PageActions';
 import { Icon } from './Brand';
@@ -63,6 +64,31 @@ const reasons: Record<string, string> = {
   NO_ROUTE_IN_DATASET: 'No route in the routing dataset',
   SOLVER_UNASSIGNED: 'Not assigned within the calculation budget',
   MANUALLY_UNASSIGNED: 'Manually unassigned',
+};
+// What a planner can do about each way a calculation ends without a result.
+export const failureAdvice: Record<string, string> = {
+  CANCELLED: 'Nothing was saved. Start a new calculation when you are ready.',
+  JOB_NOT_RUNNING:
+    'This calculation was stopped before it finished. Nothing was saved; start a new calculation.',
+  JOB_TIMEOUT:
+    'The calculation exceeded its time limit. Select fewer deliveries or vehicles, or ask your installation operator to raise JOB_TIMEOUT_SECONDS.',
+  ENGINE_TIMEOUT:
+    'Your records need no correction. Try again when no other calculation is running, or with fewer deliveries or vehicle sizes. If it happens again, ask your installation operator to give the routing service more processors and memory.',
+  WORKER_INTERRUPTED:
+    'The calculation worker stopped during this calculation. Start a new calculation; if it happens again, contact your installation operator.',
+  ENGINE_FAILED:
+    'Correct the records named above (pins, vehicles or assignments) and start a new calculation. If no record is named, check that the routing service is running.',
+  DATABASE_ERROR: 'The result could not be saved. Contact your installation operator before retrying.',
+};
+// A manual change is not a new calculation: starting one would lose the moves.
+const tryChangeAgain =
+  'Your records need no correction. Recalculate the same change when no other calculation is running; if it fails again, contact your installation operator.';
+const changeAdvice: Record<string, string> = {
+  JOB_TIMEOUT: tryChangeAgain,
+  ENGINE_TIMEOUT: tryChangeAgain,
+  WORKER_INTERRUPTED: tryChangeAgain,
+  ENGINE_FAILED:
+    'If deliveries are named above, move them to another vehicle and recalculate. If no record is named, check that the routing service is running and recalculate the same change. A corrected pin or vehicle needs a new calculation, which does not keep these moves.',
 };
 /** True when `id` appears as a whole identifier, so "A1" does not match "A10" or "A1-B". */
 export function mentions(text: string, id: string) {
@@ -220,13 +246,25 @@ function assignment(plan: Plan): EditRequest {
     unassigned_order_ids: plan.result.unassigned.map((u) => u.order_id),
   };
 }
-function pending(id: string): Attempt | null {
+/** What this tab keeps of a plan's edit: `edit`, a submission still unanswered; `moves`, one the server accepted,
+ * until its calculation ends, so that a failed calculation does not lose the moves. */
+const stored = (kind: 'edit' | 'moves', id: string) => `vrp-${kind}:${id}`;
+function read<T>(kind: 'edit' | 'moves', id: string): T | null {
   try {
-    return JSON.parse(sessionStorage.getItem(`vrp-edit:${id}`) ?? 'null') as Attempt | null;
+    return JSON.parse(sessionStorage.getItem(stored(kind, id)) ?? 'null') as T | null;
   } catch {
     return null;
   }
 }
+function keep(kind: 'edit' | 'moves', id: string, value: unknown) {
+  try {
+    if (value === null) sessionStorage.removeItem(stored(kind, id));
+    else sessionStorage.setItem(stored(kind, id), JSON.stringify(value));
+  } catch {
+    /* Without storage the page itself still holds it. */
+  }
+}
+type Moves = { version: number; body: EditRequest; job: string };
 // Creating an Intl formatter costs far more than formatting; a 250-stop plan formats every stop
 // time on each render, so the two fixed Paris formatters are built once.
 const PARIS_HOUR = new Intl.DateTimeFormat('en-GB', {
@@ -264,8 +302,11 @@ export function RouteReview({
   onRefresh,
   onDirtyChange,
   onPrepare,
+  jobs,
 }: {
   plan: Plan;
+  /** The day's calculations, to know what became of a submitted change when the plan has moved on since. */
+  jobs?: Job[];
   mapStyle: string;
   onJob: (job: Job) => void;
   onRefresh: () => void;
@@ -276,10 +317,12 @@ export function RouteReview({
   const [edit, setEdit] = useState<EditRequest>(() => assignment(plan)),
     [dirty, setDirty] = useState(false);
   const [editVersion, setEditVersion] = useState(plan.version);
-  const [attempt, setAttempt] = useState<Attempt | null>(() => pending(plan.id)),
+  const [attempt, setAttempt] = useState<Attempt | null>(() => read<Attempt>('edit', plan.id)),
     [sending, setSending] = useState(false),
     [error, setError] = useState(''),
     [readyConflict, setReadyConflict] = useState(false);
+  // The version whose previous routes were asked back: a second press waits for the plan as it is then.
+  const [restored, setRestored] = useState(0);
   const [selected, setSelected] = useState(''),
     [vehicle, setVehicle] = useState(''),
     [hidden, setHidden] = useState<string[]>([]),
@@ -332,16 +375,38 @@ export function RouteReview({
       live.current = false;
     };
   }, []);
+  const submitted = useRef(read<Moves>('moves', plan.id));
+  const outcome = jobs?.find((j) => j.id === submitted.current?.job)?.status;
   useEffect(() => {
-    if (!dirty && !attempt) {
-      setEdit(assignment(plan));
-      setEditVersion(plan.version);
+    if (dirty || attempt) return;
+    const moves = submitted.current;
+    setEditVersion(plan.version);
+    if (moves && plan.version > moves.version && !plan.active_job_id) {
+      const refused = plan.edit_error?.request_id === moves.job || outcome === 'FAILED';
+      // Submitting takes one version and its result the next. Somebody else may have changed the plan after
+      // that; until the calculation itself is read, it is not known whether the moves were applied.
+      const unknown = !refused && plan.version > moves.version + 2 && outcome !== 'SUCCEEDED';
+      if (!unknown) {
+        submitted.current = null;
+        keep('moves', plan.id, null);
+      }
+      if (refused) {
+        setEdit(moves.body);
+        if (plan.version > moves.version + 2) setEditVersion(moves.version);
+        setDirty(true);
+        return;
+      }
     }
-  }, [plan, dirty, attempt]);
+    setEdit(assignment(plan));
+  }, [plan, dirty, attempt, outcome]);
   const input = plan.input_data,
     result = plan.result,
     busy = !!plan.active_job_id || plan.validation === 'PENDING';
   useEffect(() => setAccept(false), [plan.id, plan.version]);
+  // The question was about the routes as they were saved then.
+  useEffect(() => setReadyConflict(false), [plan.version, dirty]);
+  const failed = plan.edit_error?.code ?? 'CANCELLED',
+    advice = failed === 'CANCELLED' ? '' : (changeAdvice[failed] ?? failureAdvice[failed]);
   const served = result.routes.reduce((n, r) => n + r.stops.length, 0),
     disabled = busy || sending || !!attempt;
   const routes = useMemo<MapRoute[]>(
@@ -438,11 +503,7 @@ export function RouteReview({
     setAttempt(next);
     setSending(true);
     setError('');
-    try {
-      sessionStorage.setItem(`vrp-edit:${plan.id}`, JSON.stringify(next));
-    } catch {
-      /* Same-page retry still works. */
-    }
+    keep('edit', plan.id, next);
     try {
       const job = await api<Job>(`plans/${plan.id}/edits`, {
         method: 'POST',
@@ -453,24 +514,25 @@ export function RouteReview({
         },
         body: JSON.stringify(next.body),
       });
-      try {
-        sessionStorage.removeItem(`vrp-edit:${plan.id}`);
-      } catch {
-        /* optional storage */
-      }
+      keep('edit', plan.id, null);
+      submitted.current = { version: next.version, body: next.body, job: job.id };
+      keep('moves', plan.id, submitted.current);
       if (live.current) {
         setAttempt(null);
         setDirty(false);
         onJob(job);
       }
     } catch (e) {
-      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
-        try {
-          sessionStorage.removeItem(`vrp-edit:${plan.id}`);
-        } catch {
-          /* optional */
+      if (refused(e)) {
+        keep('edit', plan.id, null);
+        if (live.current) {
+          // Refused: its moves are unsaved work again, also when the page was reloaded meanwhile.
+          setEdit(next.body);
+          setEditVersion(next.version);
+          setDirty(true);
+          setAttempt(null);
+          if (e.status === 412) onRefresh();
         }
-        if (live.current) setAttempt(null);
       }
       if (live.current)
         setError(e instanceof Error ? e.message : t('Edit failed. Retry the same submission.'));
@@ -496,6 +558,34 @@ export function RouteReview({
       if (!live.current) return;
       if (e instanceof ApiError && e.code === 'READY_CONFLICT') setReadyConflict(true);
       else setError(e instanceof Error ? e.message : t('Finalization failed; reload the current plan.'));
+      // The plan then names the records that changed.
+      if (e instanceof ApiError && e.code === 'SOURCE_CHANGED') onRefresh();
+    } finally {
+      if (live.current) setSending(false);
+    }
+  }
+  async function goBack() {
+    if (
+      plan.status === 'READY' &&
+      !(await ask(t('Go back to the routes before the last change? This Ready plan returns to Draft.'), {
+        confirm: t('Go back'),
+      }))
+    )
+      return;
+    setSending(true);
+    setError('');
+    try {
+      await api<Plan>(`plans/${plan.id}/restore-previous`, {
+        method: 'POST',
+        headers: { 'If-Match': `"${plan.version}"` },
+      });
+      if (live.current) {
+        setRestored(plan.version);
+        onRefresh();
+      }
+    } catch (e) {
+      if (live.current)
+        setError(e instanceof Error ? e.message : t('The previous routes could not be put back.'));
     } finally {
       if (live.current) setSending(false);
     }
@@ -587,6 +677,14 @@ export function RouteReview({
   const tight = [...margins]
     .filter(([, seconds]) => isTight(seconds))
     .map(([id]) => order(id).data.external_id);
+  // The schedule has no breaks, so the dispatcher must know which drivers need one added.
+  const longDays = result.routes
+    .filter((r) => r.stops.length && r.end - r.departure > LONG_DAY_SECONDS)
+    .map(
+      (r) =>
+        `${input.vehicles.find((v) => v.id === r.vehicle_id)?.data.fleet_number} (${duration(r.end - r.departure)})`,
+    );
+  const leftOut = plan.left_out;
   const warnings = useMemo(() => (dirty ? assignmentWarnings(edit.routes, input) : []), [dirty, edit, input]);
   // Version 1 is the untouched optimization result; any edit or Ready change increments it.
   const candidate = plan.version === 1;
@@ -726,7 +824,7 @@ export function RouteReview({
               •••
             </button>
             <div className="actions">
-              {onPrepare && (
+              {onPrepare && !dirty && !attempt && (
                 <button className="mobile-new-calculation secondary" onClick={onPrepare}>
                   {t('New calculation')}
                 </button>
@@ -745,11 +843,22 @@ export function RouteReview({
                     setDirty(false);
                     setEdit(assignment(plan));
                   }
+                  setError('');
                   onRefresh();
                 }}
               >
                 {dirty ? t('Discard changes') : t('Reload plan')}
               </button>
+              {plan.has_previous_result && !dirty && !attempt && (
+                <button
+                  className="secondary"
+                  disabled={disabled || restored === plan.version}
+                  title={t('Puts back the routes the last change replaced. Pressing it again undoes that.')}
+                  onClick={() => void goBack()}
+                >
+                  {t('Previous routes')}
+                </button>
+              )}
               {(dirty || attempt) && (
                 <button
                   disabled={sending || (!attempt && (busy || !dirty || editVersion !== plan.version))}
@@ -948,6 +1057,41 @@ export function RouteReview({
                   {tight.join(', ')}.
                 </p>
               )}
+              {plan.validation !== 'FAIL' && !blocked && longDays.length > 0 && (
+                <p className="approval-margin">
+                  <Icon name="clock" />{' '}
+                  {plural(
+                    longDays.length,
+                    '{0} route lasts more than 6 h and no break is planned:',
+                    '{0} routes last more than 6 h and no break is planned:',
+                  )}{' '}
+                  {longDays.join(', ')}. {t('Plan the breaks yourself: these times include none.')}
+                </p>
+              )}
+              {leftOut.count > 0 && (
+                <p className="approval-margin">
+                  <Icon name="alert" />{' '}
+                  <span>
+                    {plural(
+                      leftOut.count,
+                      '{0} active delivery of this day is not in this plan:',
+                      '{0} active deliveries of this day are not in this plan:',
+                    )}{' '}
+                    {leftOut.deliveries.join(', ')}
+                    {leftOut.count > leftOut.deliveries.length
+                      ? ` ${t('and {0} more', leftOut.count - leftOut.deliveries.length)}`
+                      : ''}
+                    .{' '}
+                    {leftOut.without_reviewed_point > 0 &&
+                      plural(
+                        leftOut.without_reviewed_point,
+                        '{0} of them waits for its point to be reviewed.',
+                        '{0} of them wait for their point to be reviewed.',
+                      )}{' '}
+                    <a href={`#/orders?date=${input.service_date}`}>{t('Open the deliveries')}</a>
+                  </span>
+                </p>
+              )}
             </div>
           </div>
           {input.data_kind !== 'SYNTHETIC' && !attempt && (
@@ -1005,7 +1149,8 @@ export function RouteReview({
         <p role="status" className="notice">
           {t(
             'Deliveries, vehicles or the depot changed after this calculation. Start a new calculation before marking it Ready or exporting.',
-          )}
+          )}{' '}
+          {plan.changed_sources.length > 0 && t('Changed: {0}.', plan.changed_sources.join(', '))}
         </p>
       )}
       {readyConflict && (
@@ -1038,14 +1183,18 @@ export function RouteReview({
       )}
       {(busy || plan.result_stale) && (
         <p role="status" className="error">
-          {busy ? t('Recalculation pending.') : t('Recalculation failed; the edit was not applied.')}{' '}
+          {busy && t('Recalculation pending.')}{' '}
           {t('Existing routes, times and geometry are stale. Finalization and export are disabled.')}
         </p>
       )}
       {plan.edit_error && (
         <p role="alert" className="error">
-          {t(plan.edit_error.message)} <small>({plan.edit_error.code})</small>
+          {t('The last change was not applied: the saved routes are the ones from before it.')}{' '}
+          {t(plan.edit_error.message)} {advice && t(advice)} <small>({plan.edit_error.code})</small>
         </p>
+      )}
+      {restored > 0 && plan.version === restored + 1 && (
+        <p role="status">{t('The previous routes are back. Press Previous routes again to undo this.')}</p>
       )}
       {dirty && editVersion !== plan.version && (
         <div role="alert" className="error">
@@ -1692,6 +1841,14 @@ export function RouteReview({
                 {input.safety_margin_seconds
                   ? t('{0} min before each window ends', Math.round(input.safety_margin_seconds / 60))
                   : t('None: planned up to the last minute')}
+              </dd>
+            </div>
+            <div>
+              <dt>{t('Travel times')}</dt>
+              <dd>
+                {input.travel_time_extra_percent
+                  ? t('Estimated without traffic, plus {0}%', input.travel_time_extra_percent)
+                  : t('Estimated without traffic')}
               </dd>
             </div>
             <div>

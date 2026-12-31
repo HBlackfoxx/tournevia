@@ -314,6 +314,39 @@
       "title": "JobError",
       "type": "object"
     },
+    "LeftOut": {
+      "additionalProperties": false,
+      "description": "Active deliveries of the plan's day that are neither in it nor on a route of another Ready plan that\nshares no vehicle or delivery with it (one that does returns to Draft when this plan is marked ready).",
+      "properties": {
+        "count": {
+          "minimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "without_reviewed_point": {
+          "description": "How many of them have no point, or one nobody reviewed yet.",
+          "minimum": 0,
+          "title": "Without Reviewed Point",
+          "type": "integer"
+        },
+        "deliveries": {
+          "description": "The numbers of the first ones.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "title": "Deliveries",
+          "type": "array"
+        }
+      },
+      "required": [
+        "count",
+        "without_reviewed_point",
+        "deliveries"
+      ],
+      "title": "LeftOut",
+      "type": "object"
+    },
     "Leg": {
       "additionalProperties": false,
       "properties": {
@@ -675,6 +708,13 @@
           "maximum": 7200,
           "minimum": 0,
           "title": "Safety Margin Seconds",
+          "type": "integer"
+        },
+        "travel_time_extra_percent": {
+          "default": 0,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Travel Time Extra Percent",
           "type": "integer"
         }
       },
@@ -1165,6 +1205,23 @@
     "sources_current": {
       "title": "Sources Current",
       "type": "boolean"
+    },
+    "changed_sources": {
+      "description": "What changed: fleet numbers, delivery numbers and depot codes, the first ones.",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 10,
+      "title": "Changed Sources",
+      "type": "array"
+    },
+    "left_out": {
+      "$ref": "#/$defs/LeftOut"
+    },
+    "has_previous_result": {
+      "description": "Whether the routes before the last manual change can be put back.",
+      "title": "Has Previous Result",
+      "type": "boolean"
     }
   },
   "required": [
@@ -1181,7 +1238,10 @@
     "input_data",
     "result",
     "edit_error",
-    "sources_current"
+    "sources_current",
+    "changed_sources",
+    "left_out",
+    "has_previous_result"
   ],
   "title": "PlanRecord",
   "type": "object",

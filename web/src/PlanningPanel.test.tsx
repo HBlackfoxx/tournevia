@@ -167,6 +167,27 @@ describe('durable calculation UI', () => {
     });
     await waitFor(() => expect(sessionStorage.getItem('vrp-pending:2026-09-23')).toBeNull());
   });
+  it.each([
+    [401, 'SIGN_IN_REQUIRED'],
+    [403, 'CSRF_REQUIRED'],
+  ])('sends the same submission again after a session that ended (%s)', async (status, code) => {
+    let submissions = 0;
+    const fetch = vi.fn(async (_url: string, options: RequestInit) =>
+      options.method !== 'POST'
+        ? ok([])
+        : ++submissions === 1
+          ? { ok: false, status, json: async () => ({ detail: 'Sign in again.', code }) }
+          : ok(job),
+    );
+    vi.stubGlobal('fetch', fetch);
+    render(<PlanningPanel {...props} />);
+    selectSources();
+    fireEvent.click(screen.getByText('Start new calculation'));
+    fireEvent.click(await screen.findByText('Retry submission'));
+    await waitFor(() => expect(submissions).toBe(2));
+    const [one, two] = fetch.mock.calls.filter((c) => c[1].method === 'POST').map((c) => c[1]);
+    expect([two.body, two.headers]).toEqual([one.body, one.headers]);
+  });
   it('blocks unreviewed selections and clears a rejected version attempt', async () => {
     const fetch = vi.fn(async (_url: string, options: RequestInit) =>
       options.method === 'POST'
@@ -194,6 +215,8 @@ describe('durable calculation UI', () => {
       version: 1,
       validation: 'PASS',
       input_data: { depot, orders, vehicles, data_kind: 'SYNTHETIC' },
+      changed_sources: [],
+      left_out: { count: 0, without_reviewed_point: 0, deliveries: [] },
       result: {
         routes: [],
         unassigned: [{ order_id: 'order', reason: 'SOLVER_UNASSIGNED' }],
@@ -386,6 +409,9 @@ it('keeps unsaved route moves when another job starts on the open plan and flags
       finalized_at: null,
       edit_error: null,
       sources_current: true,
+      changed_sources: [],
+      left_out: { count: 0, without_reviewed_point: 0, deliveries: [] },
+      has_previous_result: false,
       input_data: input,
       result: {
         status: 'DRAFT',
@@ -514,6 +540,47 @@ it('announces to screen readers when a calculation it was watching stops', async
   }
 });
 
+it('keeps the plan in view after a change that failed, instead of the page of a failed calculation', async () => {
+  const error = { code: 'ENGINE_TIMEOUT', message: 'The routing service took too long.', request_id: 'job' };
+  const failed = { ...job, kind: 'EDIT', status: 'FAILED', stage: 'FAILED', target_plan_id: 'plan', error };
+  const plan = {
+    id: 'plan',
+    version: 3,
+    status: 'DRAFT',
+    validation: 'PASS',
+    edit_error: error,
+    input_data: { depot, orders, vehicles, data_kind: 'SYNTHETIC' },
+    changed_sources: [],
+    left_out: { count: 0, without_reviewed_point: 0, deliveries: [] },
+    result: { routes: [], unassigned: [], blocking_issues: [], validation: 'PASS', dataset: 'Test' },
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) =>
+      ok(url.includes('/jobs?') ? [failed] : url.endsWith('/plans/plan') ? plan : []),
+    ),
+  );
+  const shown = render(<PlanningPanel {...props} />);
+  expect(await screen.findByText(/The last change was not applied/)).toHaveTextContent(
+    'The routing service took too long. Your records need no correction.',
+  );
+  expect(screen.queryByRole('heading', { name: 'Calculation could not finish' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Calculation failed')).not.toBeInTheDocument();
+  expect(screen.queryByText(/^The change of/)).not.toBeInTheDocument();
+  // Records changed on another page, and somebody marked the plan Ready: it is read again and says so.
+  Object.assign(plan, {
+    version: 4,
+    status: 'READY',
+    edit_error: null,
+    left_out: { count: 1, without_reviewed_point: 1, deliveries: ['LIV-9'] },
+  });
+  shown.rerender(<PlanningPanel {...props} sourceChanges={1} />);
+  expect(await screen.findByText(/LIV-9/)).toBeInTheDocument();
+  expect(screen.getByText(/^The change of 10:00:00 was not applied\./)).toHaveTextContent(
+    'The routing service took too long. (ENGINE_TIMEOUT)',
+  );
+});
+
 it('opens the plan named in the URL and reports which plan is shown', async () => {
   const requested = '0123abcd-0000-4000-8000-000000000001';
   const fetch = vi.fn(async (url: string) =>
@@ -615,6 +682,8 @@ it('stops saying the draft is ready for review once the plan shown is Ready', as
         ...current,
         validation: 'PASS',
         input_data: { depot, orders, vehicles, data_kind: 'SYNTHETIC' },
+        changed_sources: [],
+        left_out: { count: 0, without_reviewed_point: 0, deliveries: [] },
         result: {
           routes: [],
           unassigned: [{ order_id: 'order', reason: 'SOLVER_UNASSIGNED' }],

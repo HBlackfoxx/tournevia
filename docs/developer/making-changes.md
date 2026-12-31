@@ -95,7 +95,7 @@ delivery window ends) went through every layer, and is a good model to copy. Sea
 |---|---|---|
 | Migration | [0017_safety_margin.py](../../backend/migrations/versions/0017_safety_margin.py) | Column `safety_margin_minutes`, `NOT NULL`, server default 15, check constraint 0 to 120 |
 | Table | [accounts.py](../../backend/app/accounts.py) | `Organization.safety_margin_minutes` |
-| Expected schema | [main.py](../../backend/app/main.py) | `SCHEMA_REVISION = '0017_safety_margin'` |
+| Expected schema | [main.py](../../backend/app/main.py) | `SCHEMA_REVISION`, set to the newest migration |
 | Grants | [database_roles.py](../../backend/app/database_roles.py) | Column added to the runtime role's `UPDATE (…) ON organizations` list |
 | API | [data_api.py](../../backend/app/data_api.py) | `SafetyMarginSetting` model and `PUT /workspace/safety-margin`, admin only, row locked while written |
 | Read | [main.py](../../backend/app/main.py) | Exposed in `GET /configuration` |
@@ -121,7 +121,7 @@ Migrations are hand-written Alembic files in
 [backend/migrations/versions/](../../backend/migrations/versions/).
 
 1. Copy the newest file and rename it with the next number and a short name, for example
-   `0018_route_notes.py`. Set `revision = '0018_route_notes'` and `down_revision` to the previous
+   `0019_route_notes.py`. Set `revision = '0019_route_notes'` and `down_revision` to the previous
    revision id. Keep the docstring: one sentence saying what the migration does.
 2. Write `upgrade()` with `op.*` calls or SQL. A new `NOT NULL` column needs a `server_default` so
    existing rows get a value. Data transformations run in the same transaction as the schema change;

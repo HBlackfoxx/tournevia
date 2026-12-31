@@ -193,7 +193,8 @@
     "routing_policy": "TRUCK_STANDARD",
     "objective": "TRAVEL_TIME",
     "solver_time_limit_seconds": 10,
-    "safety_margin_seconds": 900
+    "safety_margin_seconds": 900,
+    "travel_time_extra_percent": 0
   },
   "result": {
     "status": "DRAFT",
@@ -2023,5 +2024,12 @@
     "operational_ready": false
   },
   "edit_error": null,
-  "sources_current": true
+  "sources_current": true,
+  "changed_sources": [],
+  "left_out": {
+    "count": 0,
+    "without_reviewed_point": 0,
+    "deliveries": []
+  },
+  "has_previous_result": false
 }

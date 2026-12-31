@@ -152,3 +152,32 @@ def test_numbering_skips_overlong_numbers_and_examples_and_reads_saved_numbers_o
             event.remove(client.app.state.engine, 'before_cursor_execute', listen)
         assert [r['data']['external_id'] for r in preview['rows']] == ['D042', 'D043', 'D044', 'D045', 'D046']
         assert len(searches) == 1  # Not once per row.
+
+
+@pytest.mark.postgres
+def test_a_file_without_numbers_imported_twice_warns_that_its_deliveries_may_be_saved_already(database, monkeypatch):
+    monkeypatch.setattr('app.data_api.paris_today', lambda: date(2026, 11, 1))
+    with client_for(database) as client:
+        assert client.put('/api/v1/workspace/numbering', json={'format': 'L-{N:3}', 'start': 1}, headers=WRITE).status_code == 200
+        content = rows(('', '5 Rue Fictive, 94200 Ivry-sur-Seine', '48.81', '2.38'), ('', '9 Rue Fictive, Paris', '48.85', '2.35'))
+        first = upload(client, content, dry=False).json()
+        assert first['committed'] and [r['warnings'] for r in first['rows']] == [[], []]
+        again = upload(client, rows(('', '5 rue fictive  94200 IVRY sur Seine', '48.81', '2.38'), ('', '11 Rue Fictive, Paris', '48.85', '2.35'))).json()
+        assert [[(w['code'], w['values']) for w in r['warnings'] if w['code'] == 'ALREADY_SAVED'] for r in again['rows']] == [
+            [('ALREADY_SAVED', ['L-001'])], []]
+        assert again['inserted'] == 2  # A warning: two deliveries to one address are possible.
+        # A row with its own number is refused or compared by that number, so it needs no such warning.
+        numbered = upload(client, rows(('OWN-1', '5 Rue Fictive, 94200 Ivry-sur-Seine', '48.81', '2.38'))).json()
+        assert 'ALREADY_SAVED' not in [w['code'] for w in numbered['rows'][0]['warnings']]
+        # Two people preview the same new file: the second import is refused, not saved twice.
+        content = rows(('', '20 Rue Fictive, Paris', '48.85', '2.35'))
+        commit = lambda seen: client.post('/api/v1/imports/orders', content=content, headers={**WRITE, 'Content-Type': 'text/csv'},
+                                          params={'dry_run': 'false', 'versions': ','.join(str(r['version'] or 0) for r in seen['rows'])})
+        seen = upload(client, content).json()
+        assert commit(seen).json()['committed']
+        refused = commit(seen)
+        assert refused.status_code == 412 and (refused.json()['code'], refused.json()['identifiers']) == ('IMPORT_CHANGED', ['L-003'])
+        seen = upload(client, content).json()
+        assert commit(seen).json()['committed']  # The new preview names it; the choice is theirs.
+        # Also when a similar delivery was there before both previews.
+        assert commit(seen).json()['identifiers'] == ['L-003', 'L-004']

@@ -176,7 +176,7 @@ class Worker:
         try:
             result=self.compute(job_id,inputs,compute_end)
             if self.stopping:
-                raise CalculationFailure('WORKER_INTERRUPTED','Worker stopped. Start a new calculation explicitly.')
+                raise CalculationFailure('WORKER_INTERRUPTED','The worker stopped before the calculation finished. Nothing was saved; start it again.')
             if time.monotonic()>=compute_end:
                 raise CalculationFailure('JOB_TIMEOUT','Whole-job time budget exceeded; no result published.')
             self.tick(job_id,'SAVE')
@@ -217,7 +217,7 @@ class Worker:
                 try:
                     while True:
                         if self.stopping:
-                            raise CalculationFailure('WORKER_INTERRUPTED','Worker stopped. Start a new calculation explicitly.')
+                            raise CalculationFailure('WORKER_INTERRUPTED','The worker stopped before the calculation finished. Nothing was saved; start it again.')
                         if time.monotonic()>=end:
                             raise CalculationFailure('JOB_TIMEOUT','Whole-job time budget exceeded; no result published.')
                         if any((path/name).stat().st_size>4_000_000 for name in ('stdout','stderr')):
@@ -234,7 +234,7 @@ class Worker:
                         raise CalculationFailure('OUTPUT_LIMIT','Calculation output missing or too large; no draft accepted.')
                     payload=json.loads(result_path.read_text())
                     if 'error' in payload:
-                        raise CalculationFailure('ENGINE_FAILED',engine_message(payload))
+                        raise CalculationFailure(engine_code(payload),engine_message(payload))
                     return Draft.model_validate(payload)
                 finally:
                     # Termination runs the calculation child's cleanup; its solver also
@@ -266,6 +266,11 @@ def child_environment(settings:Settings,compute_seconds:int|None=None) -> dict[s
     return environment
 
 
+def engine_code(payload:dict) -> str:
+    code=payload.get('code')
+    return code if payload.get('error')=='EngineError' and code in ('ENGINE_TIMEOUT','JOB_TIMEOUT') else 'ENGINE_FAILED'
+
+
 def engine_message(payload:dict) -> str:
     """Only the adapter's own EngineError text is shown; anything else stays generic."""
     message=payload.get('message')
@@ -294,7 +299,7 @@ def compute_child(path:Path,settings:Settings):
     except EngineError as error:
         # Adapter messages are written by this application (pin, limit and engine
         # failure explanations); never engine stderr or driver exception strings.
-        output=json.dumps({'error':'EngineError','message':str(error)})
+        output=json.dumps({'error':'EngineError','code':error.code,'message':str(error)})
     except Exception as error:
         # Never write engine stderr, inputs or driver exception strings to public errors.
         output=json.dumps({'error':type(error).__name__})

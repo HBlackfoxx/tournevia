@@ -6,10 +6,12 @@ from uuid import UUID
 import pytest
 
 from app.edits import EditRequest, reroute
-from app.planning import Leg, PlanningInput
-from app.routing import Deadline, EngineError, Matrix, SnapError, Valhalla, coordinates, meters, whole
+from app.fleet import Location
+from app.planning import Leg, PlanningInput, Truck
+from app.routing import (Deadline, DeadlineExceeded, EngineError, Matrix, RoutingTimeout, SnapError, Valhalla, coordinates, meters,
+                         whole)
 from app.spike import build_routes, points_and_profiles, profile_matrices
-from app.worker import GENERIC_ENGINE_FAILURE, child_environment, engine_message
+from app.worker import GENERIC_ENGINE_FAILURE, child_environment, engine_code, engine_message
 from test_routing_core import small_input
 
 
@@ -153,6 +155,10 @@ def test_worker_shows_only_application_engine_messages():
     assert engine_message({'error': 'OperationalError', 'message': 'password=secret'}) == GENERIC_ENGINE_FAILURE
     assert engine_message({'error': 'EngineError', 'message': '  '}) == GENERIC_ENGINE_FAILURE
     assert len(engine_message({'error': 'EngineError', 'message': 'x' * 5000})) < 700
+    # A slow routing service and a calculation out of time are told apart from a record to correct.
+    assert engine_code({'error': 'EngineError', 'code': RoutingTimeout.code}) == 'ENGINE_TIMEOUT'
+    assert engine_code({'error': 'EngineError', 'code': DeadlineExceeded.code}) == 'JOB_TIMEOUT'
+    assert engine_code({'error': 'EngineError', 'code': 'ANYTHING'}) == engine_code({'error': 'KeyError', 'code': 'JOB_TIMEOUT'}) == 'ENGINE_FAILED'
 
 
 def test_calculation_child_receives_no_database_or_setup_secrets(monkeypatch):
@@ -222,15 +228,40 @@ def test_a_stalled_request_is_retried_once_when_the_deadline_allows(monkeypatch)
     assert opened[0].closed and not steps  # The stalled socket was closed and the request resent.
     steps = [TimeoutError('stalled'), TimeoutError('stalled again')]
     engine, opened = scripted(monkeypatch, steps)
-    with pytest.raises(EngineError, match='TimeoutError'):
+    with pytest.raises(RoutingTimeout, match='took too long to answer one request'):
         engine.post('sources_to_targets', {}, Deadline.after(60))
     assert not steps  # One retry only.
     # Too little deadline left for a full second attempt: fail at once.
     steps = [TimeoutError('stalled'), (200, b'{"a": 1}')]
     engine, opened = scripted(monkeypatch, steps)
-    with pytest.raises(EngineError, match='TimeoutError'):
+    with pytest.raises(RoutingTimeout):
         engine.post('sources_to_targets', {}, Deadline.after(12))
     assert len(steps) == 1
+    # The whole calculation ran out of time during a request: that is what the failure says.
+    late = Deadline.after(60)
+    def stalled(*_):
+        late.end = 0
+        raise TimeoutError('stalled')
+    monkeypatch.setattr(engine, 'exchange', stalled)
+    with pytest.raises(DeadlineExceeded, match='Calculation deadline exceeded'):
+        engine.post('sources_to_targets', {}, late)
+
+
+@pytest.mark.parametrize('weight,seconds,accepted', [(19000, 400, True), (19000, 330, False), (3500, 330, True)])
+def test_a_path_faster_than_a_heavy_trucks_speed_limit_is_refused(monkeypatch, weight, seconds, accepted):
+    # 10 km: 400 s is 90 km/h, 330 s is 109 km/h.
+    truck = small_input()['vehicles'][0]['data']['routing'] | {'gross_weight_kg': weight}
+    a, b = Location(latitude=48.0, longitude=2.0, reviewed=True), Location(latitude=48.09, longitude=2.0, reviewed=True)
+    engine = Valhalla('http://router:8002', 'unit')
+    monkeypatch.setattr('app.routing.decode_shape', lambda text: [coordinates(a), coordinates(b)])
+    monkeypatch.setattr(engine, 'post', lambda *_: {'trip': {'status': 0, 'units': 'kilometers', 'legs': [
+        {'shape': '', 'summary': {'time': seconds, 'length': 10}}]}})
+    route = lambda: engine.leg(a, b, Truck.model_validate(truck), 'TRUCK_STANDARD', Deadline.after(5))
+    if accepted:
+        assert (route().duration_seconds, route().distance_m) == (seconds, 10000)
+    else:
+        with pytest.raises(EngineError, match='ignored the speed limit of this truck'):
+            route()
 
 
 def test_engine_rejections_keep_status_and_code_but_not_text(monkeypatch):

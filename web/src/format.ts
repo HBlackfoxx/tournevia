@@ -93,6 +93,8 @@ export function truckWeights(truck: Truck): string {
  * Ten minutes or less, rounded as shown, is tight; below zero the stop is late. */
 export const TIGHT_MINUTES = 10;
 export const isTight = (seconds: number) => Math.round(seconds / 60) <= TIGHT_MINUTES;
+/** Tournevia plans no breaks: a day longer than this, from leaving to returning, is pointed out. */
+export const LONG_DAY_SECONDS = 6 * 3600;
 export function margin(seconds: number): string {
   return Math.round(seconds / 60) < 0 ? t('{0} late', duration(-seconds)) : duration(seconds);
 }

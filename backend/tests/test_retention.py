@@ -164,6 +164,53 @@ def test_erasing_a_customer_erases_it_and_the_deliveries_naming_it(database):
         run(database, erase_customer, 'NO-SUCH-CUSTOMER')
 
 
+def test_erasing_a_customer_finds_plans_whose_deliveries_were_deleted_or_moved_since(database):
+    from app.planning import CustomerInput
+    from app.records import Customer, Versioned, delete_orders, write_record
+    engine, _, settings = database
+    request = seed(database)
+    with Session(engine) as session, session.begin():
+        write_record(session, settings.demo_organization_id, CustomerInput(code='CLI-1', name='Boulangerie Fictive', address='5 Rue Fictive'))
+        named = session.get(Order, request.order_ids[0])
+        named.data = {**named.data, 'customer': 'CLI-1'}
+    plan_id, snapshot = another_plan(database, request, 'copied')
+    target = next(o for o in snapshot.orders if o.data.customer == 'CLI-1')
+    run(database, delete_orders, [Versioned(id=target.id, version=target.version)])
+    # The delivery number is free again: another delivery now has it.
+    with Session(engine) as session, session.begin():
+        write_record(session, settings.demo_organization_id, target.data.model_copy(update={'customer': None}))
+    assert run(database, erase_order, target.data.external_id, dry_run=True) == {'plans': 1, 'jobs': 1, 'orders': 1}
+    assert run(database, erase_customer, 'CLI-1', dry_run=True) == {'customers': 1, 'orders': 0, 'plans': 1, 'jobs': 1}
+    with Session(engine) as session:
+        assert session.get(Plan, plan_id) is not None
+    assert run(database, erase_customer, 'CLI-1') == {'customers': 1, 'orders': 0, 'plans': 1, 'jobs': 1}
+    with Session(engine) as session:
+        assert session.get(Plan, plan_id) is None
+        assert session.scalar(select(Customer).where(Customer.identifier == 'CLI-1')).data['address'] == ERASED
+        assert session.scalar(select(Order).where(Order.identifier == target.data.external_id)).data['address'] != ERASED
+
+
+def test_erasing_a_customer_keeps_the_plan_of_another_customer_whose_delivery_had_the_same_number(database):
+    from app.planning import CustomerInput
+    from app.records import Versioned, delete_orders, write_record
+    engine, _, settings = database
+    owner, request = settings.demo_organization_id, seed(database)
+    with Session(engine) as session, session.begin():
+        for code in ('CLI-1', 'CLI-2'):
+            write_record(session, owner, CustomerInput(code=code, name='Boulangerie Fictive', address='5 Rue Fictive'))
+        named = session.get(Order, request.order_ids[0])
+        named.data = {**named.data, 'customer': 'CLI-2'}
+    plan_id, snapshot = another_plan(database, request, 'copied')
+    target = next(o for o in snapshot.orders if o.data.customer == 'CLI-2')
+    run(database, delete_orders, [Versioned(id=target.id, version=target.version)])
+    with Session(engine) as session, session.begin():  # Its number is given again, to a delivery for CLI-1.
+        write_record(session, owner, target.data.model_copy(update={'customer': 'CLI-1'}))
+    assert run(database, erase_customer, 'CLI-1') == {'customers': 1, 'orders': 1, 'plans': 0, 'jobs': 0}
+    with Session(engine) as session:
+        assert session.get(Plan, plan_id) is not None
+    assert run(database, erase_customer, 'CLI-2') == {'customers': 1, 'orders': 0, 'plans': 1, 'jobs': 1}
+
+
 def test_erasing_an_account_removes_its_names_and_sessions_but_keeps_an_administrator(database):
     from app.accounts import LoginSession, User
     from app.auth import CreateUser, create_user

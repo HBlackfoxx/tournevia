@@ -13,6 +13,7 @@ import {
   api,
   ApiError,
   background,
+  refused,
   whenVisible,
   type Depot,
   type Vehicle,
@@ -21,24 +22,11 @@ import {
   type Plan,
   type OptimizationRequest,
 } from './api';
-import { RouteReview } from './RouteReview';
+import { RouteReview, failureAdvice } from './RouteReview';
 import { Icon } from './Brand';
 import { PageActions } from './PageActions';
 import { OffDayNotice, availableOn } from './availability';
 
-// What a planner can do about each way a calculation ends without a result.
-const failureAdvice: Record<string, string> = {
-  CANCELLED: 'Nothing was saved. Start a new calculation when you are ready.',
-  JOB_NOT_RUNNING:
-    'This calculation was stopped before it finished. Nothing was saved; start a new calculation.',
-  JOB_TIMEOUT:
-    'The calculation exceeded its time limit. Select fewer deliveries or vehicles, or ask your installation operator to raise JOB_TIMEOUT_SECONDS.',
-  WORKER_INTERRUPTED:
-    'The calculation worker stopped during this calculation. Start a new calculation; if it happens again, contact your installation operator.',
-  ENGINE_FAILED:
-    'Correct the records named above (pins, vehicles or assignments) and start a new calculation. If no record is named, check that the routing service is running.',
-  DATABASE_ERROR: 'The result could not be saved. Contact your installation operator before retrying.',
-};
 import { clock, dayMonth, serviceDay } from './format';
 import { MapPanel, type MapPoint } from './MapPanel';
 import { placePoints } from './Places';
@@ -80,6 +68,7 @@ export function PlanningPanel({
   mapStyle = 'https://tiles.openfreemap.org/styles/liberty',
   view = 'planning',
   requestedPlanId = null,
+  sourceChanges = 0,
   onPlanShown,
   onOpenPlan = () => {},
   onDirtyChange,
@@ -99,6 +88,8 @@ export function PlanningPanel({
   view?: 'planning' | 'saved';
   /** A plan to open (from the URL); reloading or going Back reopens it. */
   requestedPlanId?: string | null;
+  /** Grows when saved records may have changed: the open plan then says again what concerns it. */
+  sourceChanges?: number;
   /** Reports the plan shown for review, or null while preparing a calculation. */
   onPlanShown?: (id: string | null) => void;
   onOpenPlan?: () => void;
@@ -191,6 +182,8 @@ export function PlanningPanel({
     ? jobs.find((j) => j.plan_id === savedPlanId || j.target_plan_id === savedPlanId)
     : (jobs.find((j) => j.id === chosen) ?? jobs[0]);
   const planId = savedPlanId ?? job?.plan_id ?? job?.target_plan_id;
+  // A change that failed leaves its plan as it was: the open plan says so itself.
+  const changeFailed = job?.kind === 'EDIT' && job.status === 'FAILED' && !!plan && plan.id === planId;
   useEffect(() => onPlanShown?.(preparing ? null : (planId ?? null)), [planId, preparing, onPlanShown]);
   useEffect(() => {
     const before = watched.current;
@@ -253,7 +246,7 @@ export function PlanningPanel({
       controller.abort();
       cancel();
     };
-  }, [planId, reload, job?.status]);
+  }, [planId, reload, sourceChanges, job?.status]);
   useEffect(() => {
     if (job) setPreparing(false);
   }, [job?.id]);
@@ -365,7 +358,7 @@ export function PlanningPanel({
         added(created);
       }
     } catch (e) {
-      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+      if (refused(e)) {
         try {
           sessionStorage.removeItem(`vrp-pending:${day}`);
         } catch {
@@ -415,7 +408,7 @@ export function PlanningPanel({
                     ? t('Queued')
                     : job?.status === 'RUNNING'
                       ? t('Calculating')
-                      : job?.status === 'FAILED'
+                      : job?.status === 'FAILED' && !changeFailed
                         ? t('Calculation failed')
                         : plan?.validation === 'FAIL'
                           ? t('Invalid result')
@@ -741,7 +734,7 @@ export function PlanningPanel({
             onSelect={() => onSources?.()}
           />
         </div>
-        {!preparing && job && (!plan || job.status !== 'SUCCEEDED') && (
+        {!preparing && job && (!plan || job.status !== 'SUCCEEDED') && !changeFailed && (
           <section className={`calculation-state ${job.status.toLowerCase()}`}>
             <div className="calculation-symbol">
               <Icon
@@ -897,10 +890,18 @@ export function PlanningPanel({
             {planError} <button onClick={() => setReload((n) => n + 1)}>{t('Reload plan')}</button>
           </p>
         )}
+        {!preparing && changeFailed && !savedPlanId && plan.edit_error?.request_id !== job.id && (
+          // An older change, opened from the list: the plan itself no longer says why it was refused.
+          <p role="status" className="error">
+            {t('The change of {0} was not applied.', clock(job.created_at, true))}{' '}
+            {job.error && t(job.error.message)} <small>({job.error?.code})</small>
+          </p>
+        )}
         {!preparing && plan && plan.id === planId && (
           <RouteReview
             key={plan.id}
             plan={plan}
+            jobs={jobs}
             mapStyle={mapStyle}
             onPrepare={() => setPreparing(true)}
             onJob={added}

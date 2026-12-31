@@ -95,6 +95,53 @@ it('shows row errors and cannot commit an invalid file', async () => {
   expect(screen.getByText('Import vehicles')).toBeDisabled();
 });
 
+it('imports only the records it previewed, and asks for a new preview when one changed since', async () => {
+  const data = fixture.orders[0].data;
+  const fetch = vi.fn(async (url: string, _options: RequestInit) =>
+    url.includes('dry_run=true')
+      ? {
+          ok: true,
+          json: async () => ({
+            dry_run: true,
+            committed: false,
+            rows: [
+              { row: 2, action: 'UPDATE', version: 7, changes: ['address'], data },
+              { row: 3, action: 'INSERT', version: null, data: { ...data, external_id: 'NEW-1' } },
+            ],
+            errors: [],
+          }),
+        }
+      : {
+          ok: false,
+          status: 412,
+          json: async () => ({
+            code: 'IMPORT_CHANGED',
+            detail:
+              'Records in this file changed after the preview, so nothing was imported. Preview the file again.',
+            identifiers: ['DEMO-ORDER-001'],
+          }),
+        },
+  );
+  vi.stubGlobal('fetch', fetch);
+  const commit = vi.fn();
+  render(<ImportPanel kind="orders" onCommit={commit} />);
+  fireEvent.change(screen.getByLabelText('Deliveries CSV file'), {
+    target: { files: [new File(['csv'], 'again.csv')] },
+  });
+  fireEvent.click(screen.getByText('Preview CSV'));
+  fireEvent.click(await screen.findByText('Import deliveries'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Records in this file changed after the preview, so nothing was imported. Preview the file again. (DEMO-ORDER-001)',
+  );
+  expect(fetch.mock.calls[1][0]).toBe(
+    '/api/v1/imports/orders?dry_run=false&update_existing=true&versions=7,0',
+  );
+  expect(commit).not.toHaveBeenCalled();
+  // The old preview is gone: the next step is a new one.
+  expect(screen.queryByText('Import deliveries')).not.toBeInTheDocument();
+  expect(screen.getByText('Preview CSV')).toBeEnabled();
+});
+
 it('shows the exact header row the server expects, copies it and offers it as a template file', async () => {
   const view = render(<ImportPanel kind="orders" onCommit={vi.fn()} />);
   // The row comes from the server's own column list (csv-columns.json, generated from the backend).

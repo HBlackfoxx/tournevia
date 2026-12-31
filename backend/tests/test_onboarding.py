@@ -136,6 +136,12 @@ def test_named_submission_uses_workspace_origin_and_rejects_client_override(data
         assert client.put('/api/v1/workspace/safety-margin',json={'minutes':121},headers=settings_headers).status_code==422
         assert client.put('/api/v1/workspace/safety-margin',json={'minutes':20},headers=settings_headers).json()=={'minutes':20}
         assert client.get('/api/v1/configuration').json()['safety_margin_minutes']==20
+        # What it adds to travel times: nothing until an administrator chooses a percentage, copied the same way.
+        assert client.get('/api/v1/configuration').json()['travel_time_extra_percent']==0
+        for bad in (-1,101,'10',1.5):
+            assert client.put('/api/v1/workspace/travel-time',json={'percent':bad},headers=settings_headers).status_code==422
+        assert client.put('/api/v1/workspace/travel-time',json={'percent':15},headers=settings_headers).json()=={'percent':15}
+        assert client.get('/api/v1/configuration').json()['travel_time_extra_percent']==15
         queued=client.post('/api/v1/optimization-jobs',json=request,headers=headers)
         assert queued.status_code==202,queued.text
         assert client.post('/api/v1/optimization-jobs',json=request,headers=headers).json()['id']==queued.json()['id']
@@ -143,6 +149,7 @@ def test_named_submission_uses_workspace_origin_and_rejects_client_override(data
     with Session(engine) as session:
         row=session.get(Job,UUID(queued.json()['id']))
         assert row.input_data['data_kind']=='ROUTED' and row.input_data['safety_margin_seconds']==1200
+        assert row.input_data['travel_time_extra_percent']==15
         assert row.submitted_by==setup.json()['identity']['user_id']
 
 

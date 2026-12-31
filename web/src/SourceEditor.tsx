@@ -136,6 +136,25 @@ function initial(kind: Selection['kind'], day: string): Data {
   }
   return data;
 }
+/** An address without its case, accents, punctuation or spacing, as the server compares them. */
+const addressKey = (address: string) =>
+  (
+    address
+      .normalize('NFKD')
+      .replace(/\p{M}/gu, '')
+      .toLowerCase()
+      .match(/[\p{L}\p{N}_]+/gu) ?? []
+  ).join(' ');
+/** Whether the saved point may no longer be the right entrance: another address, or another customer. */
+function pointInDoubt(saved: Data, data: Data): boolean {
+  if (!('address' in saved) || !('address' in data)) return false;
+  const before = 'customer' in saved ? saved.customer : null,
+    after = 'customer' in data ? data.customer : null;
+  return (
+    addressKey(saved.address ?? '') !== addressKey(data.address ?? '') ||
+    (!!before && !!after && before !== after)
+  );
+}
 /** The delivery editor tab that holds a field. */
 function panelOf(name: string) {
   return name.startsWith('location')
@@ -283,6 +302,7 @@ export function SourceEditor({
     !row ||
     location?.latitude !== originalLocation?.latitude ||
     location?.longitude !== originalLocation?.longitude;
+  const readdressed = !!row && pointInDoubt(row.data, data);
   const numbered = !row && !!proposed && 'external_id' in data && data.external_id === proposed;
   // The proposed delivery number arrives after opening; it is not a change the person made.
   const dirty = row
@@ -322,6 +342,13 @@ export function SourceEditor({
       else target[parts.at(-1)!] = value;
       if (path.startsWith('location.') && path !== 'location.reviewed')
         (copy.location as Location).reviewed = false;
+    }
+    // A review is of one point for one address: typing another address takes it back, and typing the saved
+    // one again restores it. The server applies the same rule when the record is saved.
+    const point = copy.location as Location | null | undefined;
+    if (row && point && !moved && !edits.some(([path]) => path.startsWith('location'))) {
+      const doubt = pointInDoubt(row.data, copy as unknown as Data);
+      if (doubt !== readdressed) point.reviewed = !doubt && !!originalLocation?.reviewed;
     }
     revision.current++;
     setAccess(null);
@@ -559,7 +586,10 @@ export function SourceEditor({
         skillPath ? ({ ...data, [skillPath]: codes } as Data) : data,
         row?.version,
       );
-      if (mounted.current) onSaved(kind, result, panel === 'location' ? 'location' : undefined);
+      // A delivery whose address changed and whose point now needs a review goes on to that review.
+      const toReview =
+        kind === 'orders' && readdressed && (result as Order).data.location?.reviewed === false;
+      if (mounted.current) onSaved(kind, result, panel === 'location' || toReview ? 'location' : undefined);
     } catch (e) {
       if (mounted.current) {
         setError(e instanceof Error ? e.message : t('Save failed. Your edits remain here.'));
@@ -890,11 +920,15 @@ export function SourceEditor({
                   <p className="location-line">
                     {!location
                       ? t('No pin yet. Choose a suggested address or place the pin on the map.')
-                      : location.reviewed && 'customer' in data && data.customer
-                        ? t('Reviewed entrance of customer {0}.', data.customer)
-                        : location.reviewed
-                          ? t('Vehicle entrance reviewed on the map.')
-                          : t('Pin placed. Review the vehicle entrance on the map before planning.')}{' '}
+                      : readdressed && !moved
+                        ? t(
+                            'The address or customer changed but the pin did not. Save, then check the pin again.',
+                          )
+                        : location.reviewed && 'customer' in data && data.customer
+                          ? t('Reviewed entrance of customer {0}.', data.customer)
+                          : location.reviewed
+                            ? t('Vehicle entrance reviewed on the map.')
+                            : t('Pin placed. Review the vehicle entrance on the map before planning.')}{' '}
                     <button type="button" className="text-button" onClick={() => setPanel('location')}>
                       {location?.reviewed ? t('Show on map') : t('Review on map')}
                     </button>
@@ -1146,13 +1180,21 @@ export function SourceEditor({
                 <label className="check">
                   <input
                     type="checkbox"
-                    disabled={!location || moved}
+                    disabled={!location || moved || readdressed}
                     checked={!!location?.reviewed}
                     onChange={(e) => change('location.reviewed', e.target.checked)}
                   />
                   {t('I reviewed this vehicle entrance on the map')}
                 </label>
-                {moved && location && <p className="help">{t('This pin needs saving before review.')}</p>}
+                {location && (moved || readdressed) && (
+                  <p className="help">
+                    {moved
+                      ? t('This pin needs saving before review.')
+                      : t(
+                          'The address or customer changed but the pin did not. Save, then check the pin again.',
+                        )}
+                  </p>
+                )}
                 {kind === 'orders' &&
                   row &&
                   !dirty &&

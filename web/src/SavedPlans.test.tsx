@@ -33,6 +33,8 @@ it('reopens a plan beyond 50 records with no recent job and resets history on a 
     ...rows[60],
     status: 'DRAFT',
     input_data: fixture,
+    changed_sources: [],
+    left_out: { count: 0, without_reviewed_point: 0, deliveries: [] },
     result: { routes: [], unassigned: [], blocking_issues: [], validation: 'PASS', dataset: 'Test' },
   } as unknown as Plan;
   const fetch = vi.fn(async (url: string) => {
@@ -107,6 +109,8 @@ it('does not show an unrelated failed calculation on an older saved plan', async
     ...summary('older'),
     status: 'DRAFT',
     input_data: fixture,
+    changed_sources: [],
+    left_out: { count: 0, without_reviewed_point: 0, deliveries: [] },
     result: { routes: [], unassigned: [], blocking_issues: [], validation: 'PASS', dataset: 'Test' },
   };
   vi.stubGlobal(

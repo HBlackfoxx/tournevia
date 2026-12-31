@@ -86,7 +86,10 @@ Patterns used for long operations:
 
 - **Calculations and edits** are submitted with an `Idempotency-Key` from `crypto.randomUUID()`. The key
   and body are kept in `sessionStorage` (`vrp-pending:<day>`, `vrp-edit:<plan>`) until the server answers,
-  so a retry after a network error or a reload reuses the same key and never creates a second job.
+  so a retry after a network error or a reload reuses the same key and never creates a second job. The entry
+  also stays when the session ended or was replaced (`refused` in `api.ts`), to be sent again after signing in.
+  Once an edit is accepted, its moves stay in `vrp-moves:<plan>` until the calculation ends, and are offered
+  again as unsaved if it failed.
 - **Polling** uses `whenVisible(run, delay)`, which pauses while the tab is hidden. The job list polls
   every 2 s while a calculation is active and every 20 s otherwise; the system status every 30 s. Polls send
   `X-VRP-Background: 1` (`background` in `api.ts`) so they do not keep an idle session alive. Real

@@ -157,6 +157,8 @@ def profile_matrices(inputs: PlanningInput, engine: Valhalla, points, profiles, 
         selected, bounds = [selected[position] for position in kept], [bounds[position] for position in kept]
         matrix = engine.matrix([points[i] for i in selected], profile, inputs.routing_policy, deadline,
                                time_bounds=bounds)
+        if inputs.travel_time_extra_percent:
+            matrix.durations = [[None if cell is None else inputs.travel(cell) for cell in row] for row in matrix.durations]
         if len(selected) == len(points):
             matrices.append(matrix)
             continue
@@ -215,6 +217,7 @@ def build_routes(inputs,engine,decoded,unassigned,points,profiles,matrices,deadl
             name = place_name(inputs, place) if key is None else f'delivery {orders[key].external_id}'
             raise EngineError(f'The road path for {name} ends more than {engine.snap_limit_m} m from its reviewed pin. '
                               'Correct the pin and recalculate.') from None
+        legs = [leg.model_copy(update={'duration_seconds': inputs.travel(leg.duration_seconds)}) for leg in legs]
         # Matrix estimates can make the solver choose a departure that is too
         # late for the actual roads. Keep its sequence and move departure only
         # as far back as the final legs require, within vehicle availability.

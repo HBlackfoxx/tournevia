@@ -65,15 +65,15 @@ Network retries reuse an idempotency key scoped to organization, user and operat
 
 ## Editable plans, not a history system
 
-A plan is one current row: integer `version`, status, input values, route result, validation and timestamps. The selected input values are copied, so a calculation and its export do not change while someone edits the live records. There is no chain of historical plan objects.
+A plan is one current row: integer `version`, status, input values, route result, validation and timestamps. The selected input values are copied, so a calculation and its export do not change while someone edits the live records. There is no chain of historical plan objects; a plan keeps only the one result its last edit replaced, so that the dispatcher can go back.
 
 An accepted edit requires `If-Match`, increments the plan version, clears READY, sets validation PENDING and queues a recalculation of the same plan. Only one edit may be active on a plan. The worker writes against the reserved version and increments it again when it saves completion or failure, so a stale result cannot overwrite newer data. The previous route display is marked stale while PENDING.
 
-A parseable but infeasible edit stays a draft with FAIL issues so the dispatcher can correct it. If routing itself fails and no complete new route exists, the old route stays only as stale display data, with FAIL and a message that the edit was not applied. The active-edit marker is cleared in the same transaction on success, failure or interrupted-worker recovery.
+A parseable but infeasible edit stays a draft with FAIL issues so the dispatcher can correct it. If routing itself fails and no complete new route exists, the plan keeps the routes and validation it had, as a DRAFT, with a message that the edit was not applied. The active-edit marker is cleared in the same transaction on success, failure or interrupted-worker recovery.
 
 A fresh optimization creates a separate plan, because it is an intentional new solve rather than an edit. A copy/compare feature could come later; basic editing does not need it.
 
-Finalization checks the current version, the saved inputs against current source versions, routing origin and model validation, then sets READY and a timestamp. Editing a READY plan returns it to DRAFT. Downloaded CSV files do not change, so the interface warns the dispatcher to redistribute routes after changes. There is no append-only activity ledger or certification record.
+Finalization checks the current version, that what the plan used of its source records has not changed, routing origin and model validation, then sets READY and a timestamp. Editing a READY plan returns it to DRAFT. Downloaded CSV files do not change, so the interface warns the dispatcher to redistribute routes after changes. There is no append-only activity ledger or certification record.
 
 ## Store only what the product needs
 

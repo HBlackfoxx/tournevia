@@ -12,7 +12,7 @@ from app.edits import DEPOT_CHANGED_MESSAGE, source_change
 from app.jobs import Job, OptimizationRequest, farthest_apart, submit
 from app.optimization import prepare
 from app.planning import Draft, PlanningInput
-from app.records import DataError
+from app.records import DataError, make_main
 from app.routing import Deadline, EngineError, Matrix, coordinates, matrix_tiles
 from app.spike import build_routes, points_and_profiles, profile_matrices
 from app.validation import validate
@@ -320,7 +320,16 @@ def test_a_calculation_copies_the_places_its_vehicles_use_and_notices_when_they_
     moved = {**nord['data'], 'name': 'Nord (Saint-Denis)'}
     assert client.put(f"/api/v1/depots/{nord['id']}", json=moved, headers={**WRITE, 'If-Match': '"2"'}).status_code == 200
     with Session(engine) as session:
-        assert source_change(session, owner, inputs) == DEPOT_CHANGED_MESSAGE
+        assert source_change(session, owner, inputs) == (DEPOT_CHANGED_MESSAGE, ['NORD'])
+    # Another main depot changes a plan only through a vehicle that starts wherever the main depot is.
+    with Session(engine) as session, session.begin():
+        make_main(session, owner, UUID(nord['id']), 3)
+        by_code = inputs.model_copy(deep=True)
+        by_code.depots[0].data.name = 'Nord (Saint-Denis)'
+        assert source_change(session, owner, by_code) == (DEPOT_CHANGED_MESSAGE, [inputs.depot.data.code])
+        by_code.vehicles = [v for v in by_code.vehicles if v.data.start == 'NORD']
+        by_code.vehicles[0].data.end = inputs.depot.data.code
+        assert by_code.uses_main_depot and source_change(session, owner, by_code) is None
 
 
 def test_a_far_unreviewed_main_depot_does_not_block_or_change_plans_of_another_depot(database, client):  # noqa: F811

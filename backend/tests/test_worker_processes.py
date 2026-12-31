@@ -199,7 +199,7 @@ worker.main()
                 assert row.plan_id is None and session.scalar(select(func.count()).select_from(Plan))==(1 if kind=='EDIT' else 0)
                 if kind=='EDIT':
                     plan=session.get(Plan,plan_id)
-                    assert plan.version==3 and plan.active_job_id is None and plan.validation=='FAIL' and plan.result_stale
+                    assert plan.version==3 and plan.active_job_id is None and plan.validation=='PASS' and not plan.result_stale and plan.edit_error
         finally:
             if process.poll() is None:process.kill();process.wait(timeout=5)
 
@@ -238,7 +238,7 @@ def test_trusted_domain_finalization_partial_acceptance_export_and_edit_clears_r
         with pytest.raises(DataError) as e,Session(engine) as session,session.begin():finalize(session,settings.demo_organization_id,plan_id,4,FinalizeRequest())
         assert e.value.code=='UNASSIGNED_NOT_ACCEPTED'
         with Session(engine) as session,session.begin():assert finalize(session,settings.demo_organization_id,plan_id,4,FinalizeRequest(accept_unassigned=True)).version==5
-        with Session(engine) as session,session.begin():session.get(Order,first).version+=1
+        with Session(engine) as session,session.begin():row=session.get(Order,first);row.version+=1;row.data={**row.data,'instructions':'Other gate'}
         with pytest.raises(DataError) as e,Session(engine) as session,session.begin():export_csv(session,settings.demo_organization_id,plan_id,5)
         assert e.value.code=='SOURCE_CHANGED'
     finally:worker.close()

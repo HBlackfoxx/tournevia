@@ -242,7 +242,10 @@ export function ImportPanel({
     try {
       setOnlyToCheck(false);
       // Existing records may change: the preview lists what each row changes before anything is saved.
-      const response = await api<ImportResult>(`imports/${kind}?dry_run=${dry}&update_existing=true`, {
+      // Importing sends back the version of each record the preview showed, so a record someone else
+      // changed since is never overwritten: the server then refuses and asks for a new preview.
+      const seen = dry ? '' : `&versions=${result?.rows?.map((r) => r.version ?? 0).join(',') ?? ''}`;
+      const response = await api<ImportResult>(`imports/${kind}?dry_run=${dry}&update_existing=true${seen}`, {
         method: 'POST',
         headers: { 'Content-Type': 'text/csv' },
         body: file,
@@ -251,7 +254,10 @@ export function ImportPanel({
       if (response.committed) onCommit();
     } catch (e) {
       setResult(e instanceof ApiError ? (e.result ?? null) : null);
-      setError(e instanceof Error ? e.message : t('Import failed.'));
+      const changed = e instanceof ApiError && e.code === 'IMPORT_CHANGED' ? e.identifiers.join(', ') : '';
+      setError(
+        e instanceof Error ? (changed ? `${e.message} (${changed})` : e.message) : t('Import failed.'),
+      );
     } finally {
       setBusy(false);
     }
@@ -493,7 +499,7 @@ export function ImportPanel({
               <small>
                 {kind === 'orders'
                   ? t(
-                      'Imported coordinates still need review. A changed delivery without coordinates keeps its saved point.',
+                      'Imported coordinates still need review. A changed delivery without coordinates keeps its saved point while its address and customer stay the same; otherwise its row says which point it gets and what to check.',
                     )
                   : t('Changed vehicles keep their days off.')}
               </small>

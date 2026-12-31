@@ -10,9 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.accounts import Organization
-from app.fleet import Depot, DepotRecord, read_depot
-from app.jobs import Job, JobRecord, Plan, PlanRecord, fail_job, find_replay, job_record, now, plan_record, require_queue_capacity, validate_key
-from app.planning import DIMENSIONS, PARIS, Capacity, Draft, Model, PlanningInput, Window
+from app.fleet import Depot, DepotRecord, depot_record, read_depot
+from app.jobs import (Job, JobRecord, LeftOut, Plan, PlanRecord, PlanSummary, fail_job, find_replay, job_record, now,
+                      require_queue_capacity, validate_key)
+from app.planning import DIMENSIONS, PARIS, Capacity, Draft, Model, OrderInput, PlanningInput, VehicleSource, Window
 from app.records import DataError, Order, Vehicle, lock_owner
 from app.routing import Deadline, Valhalla
 from app.spike import build_routes, points_and_profiles, require_routable_assignments
@@ -64,28 +65,67 @@ DEPOT_CHANGED_MESSAGE='Depot changed. Start a fresh calculation from current sou
 SOURCES_CHANGED_MESSAGE='Selected source records changed. Start a fresh calculation from current sources.'
 
 
-def source_change(session:Session,owner:UUID,inputs:PlanningInput) -> str|None:
-    """Why the plan's saved inputs no longer match current sources, or None if they still do.
+def source_change(session:Session,owner:UUID,inputs:PlanningInput) -> tuple[str,list[str]]|None:
+    """Why the plan's saved inputs no longer match current sources, with the names of what changed, or
+    None if they still do.
 
-    The main depot counts only when one of the plan's vehicles starts or ends there; a plan whose
-    vehicles all use other depots is not changed by editing the main one."""
-    if inputs.uses_main_depot:
-        depot=read_depot(session,owner)
-        if depot is None or depot.id!=inputs.depot.id or depot.version!=inputs.depot.version:
-            return DEPOT_CHANGED_MESSAGE
-    places={row.id:row.version for row in inputs.depots}
-    if places and dict(session.execute(select(Depot.id,Depot.version).where(Depot.organization_id==owner,Depot.id.in_(places))).all())!=places:
-        return DEPOT_CHANGED_MESSAGE
-    for table,rows in [(Vehicle,inputs.vehicles),(Order,inputs.orders)]:
-        saved={row.id:row.version for row in rows}
-        if saved and dict(session.execute(select(table.id,table.version).where(table.organization_id==owner,table.id.in_(saved))).all())!=saved:
-            return SOURCES_CHANGED_MESSAGE
-    return None
+    What the plan used counts, not a record's version: a vehicle is compared as it is on the plan's day,
+    so other hours next week, or a record saved again unchanged, leave the plan as it is. The main depot
+    counts only when one of the plan's vehicles starts or ends there, and which depot is the main one only
+    for a vehicle that names no start."""
+    main=[inputs.depot] if inputs.uses_main_depot else []
+    if any(row.data.start is None for row in inputs.vehicles) and (
+            (current:=read_depot(session,owner)) is None or current.id!=inputs.depot.id):
+        return DEPOT_CHANGED_MESSAGE,[inputs.depot.data.code]
+    def changed(table,rows,same) -> list:
+        """The saved copies whose current record is gone or differs; only records saved again since are read."""
+        saved={row.id:row for row in rows}
+        if not saved:return []
+        versions=dict(session.execute(select(table.id,table.version).where(table.organization_id==owner,table.id.in_(saved))).all())
+        touched=[key for key,row in saved.items() if key in versions and versions[key]!=row.version]
+        current={row.id:row for row in session.scalars(select(table).where(table.id.in_(touched)))} if touched else {}
+        return [row for key,row in saved.items() if key not in versions or key in current and not same(current[key],row.data)]
+    if found:=changed(Depot,[*main,*inputs.depots],lambda row,used:depot_record(row).data==used):
+        return DEPOT_CHANGED_MESSAGE,[row.data.code for row in found]
+    found=([row.data.fleet_number for row in changed(Vehicle,inputs.vehicles,
+                lambda row,used:VehicleSource.model_validate(row.data).on(inputs.service_date)==used)]
+           +[row.data.external_id for row in changed(Order,inputs.orders,lambda row,used:OrderInput.model_validate(row.data)==used)])
+    return (SOURCES_CHANGED_MESSAGE,found) if found else None
 
 
 def current_sources(session:Session,owner:UUID,inputs:PlanningInput) -> None:
     if (problem:=source_change(session,owner,inputs)) is not None:
-        raise DataError(412,'SOURCE_CHANGED',problem)
+        raise DataError(412,'SOURCE_CHANGED',problem[0],problem[1][:10])
+
+
+def left_out(session:Session,owner:UUID,plan:Plan,inputs:PlanningInput) -> LeftOut:
+    """The day's active deliveries nobody would drive with this plan. One without a reviewed point cannot be
+    selected for a calculation, so it is easily forgotten; examples count only for a plan of examples. Another
+    READY plan with the same vehicle or delivery does not count: it returns to Draft when this one is Ready."""
+    def work(result:dict) -> tuple[set[str],set[str]]:  # As `dispatched_work`, without reading every road shape.
+        routes=[route for route in result['routes'] if route['stops']]
+        return {route['vehicle_id'] for route in routes},{stop['order_id'] for route in routes for stop in route['stops']}
+    vehicles,orders=work(plan.result);planned={o.id for o in inputs.orders}
+    for other in session.scalars(select(Plan.result).where(Plan.organization_id==owner,Plan.service_date==plan.service_date,
+                                                           Plan.status=='READY',Plan.id!=plan.id)):
+        other_vehicles,other_orders=work(other)
+        if not (vehicles&other_vehicles or orders&other_orders):planned|={UUID(key) for key in other_orders}
+    reviewed=Order.data[('location','reviewed')].as_boolean()
+    rows=[row for row in session.execute(select(Order.id,Order.identifier,reviewed).where(
+        Order.organization_id==owner,Order.service_date==plan.service_date,Order.example.is_(inputs.example),
+        Order.data['active'].as_boolean()).order_by(Order.identifier)) if row[0] not in planned]
+    return LeftOut(count=len(rows),without_reviewed_point=sum(not row[2] for row in rows),deliveries=[row[1] for row in rows[:10]])
+
+
+def plan_record(session:Session,row:Plan) -> PlanRecord:
+    """A saved plan with what the dispatcher must know about its day now."""
+    inputs=PlanningInput.model_validate(row.input_data)
+    problem=source_change(session,row.organization_id,inputs)
+    return PlanRecord.model_validate({**{key:getattr(row,key) for key in PlanSummary.model_fields},
+        'input_data':inputs,'result':row.result,'edit_error':row.edit_error,
+        'sources_current':problem is None,'changed_sources':problem[1][:10] if problem else [],
+        'left_out':left_out(session,row.organization_id,row,inputs),
+        'has_previous_result':session.scalar(select(Plan.previous_result.is_not(None)).where(Plan.id==row.id))})
 
 
 def owned_plan(session:Session,owner:UUID,key:UUID) -> Plan:
@@ -134,9 +174,10 @@ def fail_work(session:Session,row:Job,code:str,message:str) -> None:
     if row.kind=='EDIT':
         plan=session.scalar(select(Plan).where(Plan.id==row.target_plan_id,Plan.organization_id==row.organization_id).with_for_update())
         # Clear only this job's marker, even if its reserved version was invalidated.
-        # A newer edit has another job ID and is never touched; route data stays intact.
+        # A newer edit has another job ID and is never touched. The change was not applied and the
+        # saved routes still match the saved inputs, so the plan is again what it was before, as a Draft.
         if plan and plan.active_job_id==row.id:
-            plan.active_job_id=None;plan.validation='FAIL';plan.result_stale=True
+            plan.active_job_id=None;plan.validation=plan.result['validation'];plan.result_stale=False
             plan.edit_error=row.error;plan.version+=1;plan.updated_at=now()
 
 
@@ -180,7 +221,7 @@ def finalize(session:Session,owner:UUID,key:UUID,version:int,request:FinalizeReq
     inputs=PlanningInput.model_validate(plan.input_data);result=Draft.model_validate(plan.result)
     current_sources(session,owner,inputs)
     dispatch_checks(plan,inputs,result)
-    if plan.status=='READY':return plan_record(plan,sources_current=True)
+    if plan.status=='READY':return plan_record(session,plan)
     if result.unassigned and not request.accept_unassigned:
         raise DataError(422,'UNASSIGNED_NOT_ACCEPTED','Review unassigned work and explicitly accept this partial plan.')
     # The owner lock serializes finalization, so two plans cannot both become READY for the same work.
@@ -191,10 +232,23 @@ def finalize(session:Session,owner:UUID,key:UUID,version:int,request:FinalizeReq
                         f'or deliveries: {listed}. Replace it explicitly or return it to Draft first.')
     for other in conflicts:
         return_to_draft(other)
-    plan.status='READY';plan.finalized_at=now();plan.updated_at=plan.finalized_at;plan.version+=1
+    plan.status='READY';plan.finalized_at=now();plan.updated_at=plan.finalized_at;plan.version+=1;plan.edit_error=None
     result.status='READY';result.operational_ready=True
     plan.result=Draft.model_validate(result.model_dump()).model_dump(mode='json')
-    session.flush();return plan_record(plan,sources_current=True)
+    session.flush();return plan_record(session,plan)
+
+
+def restore_previous(session:Session,owner:UUID,key:UUID,version:int) -> PlanRecord:
+    """Put back the routes the last manual change replaced, as a Draft; doing it again undoes it."""
+    lock_owner(session,owner);plan=owned_plan(session,owner,key)
+    if plan.version!=version:raise DataError(412,'PLAN_CHANGED','Plan changed. Reload its current version before editing.')
+    if plan.active_job_id is not None:raise DataError(409,'PLAN_BUSY','This plan already has an active edit. Wait for its result.')
+    if plan.previous_result is None:raise DataError(409,'NO_PREVIOUS_RESULT','This plan has no earlier routes to go back to.')
+    replaced={**plan.result,'status':'DRAFT','operational_ready':False}
+    plan.result,plan.previous_result=plan.previous_result,replaced
+    plan.status='DRAFT';plan.finalized_at=None;plan.validation=plan.result['validation'];plan.result_stale=False
+    plan.edit_error=None;plan.version+=1;plan.updated_at=now()
+    session.flush();return plan_record(session,plan)
 
 
 def dispatch_checks(plan:Plan,inputs:PlanningInput,result:Draft) -> None:

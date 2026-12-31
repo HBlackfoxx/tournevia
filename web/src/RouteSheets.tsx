@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'react';
 import { api, type RouteSheets } from './api';
 import { plural, t, useLanguage } from './i18n';
-import { clock, dateTime, duration, formatNumber, kilograms, kilometres, serviceDay } from './format';
+import {
+  clock,
+  dateTime,
+  duration,
+  formatNumber,
+  kilograms,
+  kilometres,
+  LONG_DAY_SECONDS,
+  serviceDay,
+} from './format';
 import { Brand, Icon } from './Brand';
 import { equipmentList } from './equipment';
 
@@ -75,6 +84,7 @@ function Navigate({ latitude, longitude, name }: { latitude: number; longitude: 
 function SheetPage({ sheet, data }: { sheet: Sheet; data: RouteSheets }) {
   const printed = dateTime(data.generated_at);
   const same = sheet.start.code === sheet.end.code;
+  const day = (Date.parse(sheet.arrival) - Date.parse(sheet.departure)) / 1000;
   return (
     <article className="route-sheet" aria-label={t('Route sheet {0}', sheet.vehicle)}>
       {data.example && (
@@ -128,6 +138,11 @@ function SheetPage({ sheet, data }: { sheet: Sheet; data: RouteSheets }) {
       </dl>
       {/* Read before driving, and never left alone on a page of its own. */}
       <div className="sheet-notes">
+        {day > LONG_DAY_SECONDS && (
+          <p>
+            <strong>{t('This day lasts {0} and its times include no break.', duration(day))}</strong>
+          </p>
+        )}
         <p>
           {t(
             'Google Maps and Waze lead to the reviewed vehicle entrance but choose their own path, which may not suit this truck. Follow road signs and the order on this sheet.',

@@ -16,7 +16,7 @@ from app.main import create_app
 from app.planning import OrderInput, VehicleSource
 from app.provision import provision_demo
 from app.records import DataError, Order, write_record
-from app.routing import EngineError, Matrix
+from app.routing import DeadlineExceeded, EngineError, Matrix
 from test_postgres import example
 
 pytestmark = pytest.mark.postgres
@@ -195,6 +195,9 @@ def test_access_failures_are_visible_and_never_review_point(client,monkeypatch):
     def fail(*args):raise EngineError('Road point missing.')
     monkeypatch.setattr('app.data_api.Valhalla.matrix',fail)
     response=client.get(path);assert response.status_code==503 and response.json()['code']=='ACCESS_CHECK_FAILED'
+    def late(*args):raise DeadlineExceeded('Calculation deadline exceeded.')
+    monkeypatch.setattr('app.data_api.Valhalla.matrix',late)
+    response=client.get(path);assert response.status_code==503 and 'was not checked' in response.json()['detail']
     assert not client.get('/api/v1/orders/'+o['id']).json()['data']['location']['reviewed']
 
 

@@ -285,6 +285,9 @@ class PlanningInput(Model):
     # before its window ends, never earlier than the window opens. Validation still checks the real
     # windows, so a schedule that cannot keep the margin stays valid. Plans made before it existed: 0.
     safety_margin_seconds: Annotated[StrictInt, Field(ge=0, le=7200)] = 0
+    # What the company added to the router's travel times when calculated, in percent, for traffic it does
+    # not know. Driving times, schedules and costs per hour all include it. Plans made before it existed: 0.
+    travel_time_extra_percent: Annotated[StrictInt, Field(ge=0, le=100)] = 0
 
     @property
     def epoch(self) -> int:
@@ -292,6 +295,10 @@ class PlanningInput(Model):
 
     def seconds(self, timestamp: datetime) -> int:
         return int(timestamp.timestamp()) - self.epoch
+
+    def travel(self, seconds: int) -> int:
+        """The router's travel time with the company's extra percentage, rounded up to a whole second."""
+        return seconds + -(-seconds * self.travel_time_extra_percent // 100)
 
     def closes(self, order: 'OrderInput') -> int:
         """When a delivery's service must start by in the plan: its window end less the safety margin,

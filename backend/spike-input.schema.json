@@ -639,6 +639,13 @@
       "minimum": 0,
       "title": "Safety Margin Seconds",
       "type": "integer"
+    },
+    "travel_time_extra_percent": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Travel Time Extra Percent",
+      "type": "integer"
     }
   },
   "required": [

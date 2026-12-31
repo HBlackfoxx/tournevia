@@ -28,7 +28,8 @@ SCHEMA_BASE = 'https://schemas.invalid/tournevia/'
 # Messages these modules produce are seen only by operators (CLIs, metrics, startup settings).
 OPERATOR_ONLY = {'manage_users.py', 'retention.py', 'monitoring.py', 'config.py', 'database_roles.py'}
 # Position of the message among each error constructor's arguments.
-MESSAGE_ARGUMENT = {'DataError': 2, 'fail_job': 2, 'fail_work': 3, 'EngineError': 0, 'CellError': 1, 'CalculationFailure': 1}
+MESSAGE_ARGUMENT = {'DataError': 2, 'fail_job': 2, 'fail_work': 3, 'EngineError': 0, 'RoutingTimeout': 0, 'DeadlineExceeded': 0,
+                    'CellError': 1, 'CalculationFailure': 1}
 
 
 def literal(node: ast.expr) -> str | None:

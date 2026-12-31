@@ -35,6 +35,7 @@ it('keeps selections through actual source pagination and clears them on a servi
         examples: false,
         map_style_url: 'https://maps.example/style.json',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );
@@ -91,6 +92,7 @@ it('carries source-table selections into planning and blocks unreviewed deliveri
         examples: false,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );
@@ -130,6 +132,7 @@ it('explains an empty planning date without presenting an existing fleet as a ne
         examples: false,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );
@@ -177,6 +180,7 @@ it('shows the calculation service warning only in planning and refuses a page se
         examples: false,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );
@@ -239,6 +243,7 @@ it('shows each vehicle’s size, weights and weekly hours, and names those that 
         examples: false,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );
@@ -283,6 +288,7 @@ it('selects every active reviewed delivery of the day in one step', async () => 
         examples: false,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );
@@ -338,6 +344,7 @@ it('opens the section and date in the URL, records navigation and goes back', as
         examples: false,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );
@@ -383,6 +390,7 @@ it('counts and filters deliveries across the whole day, not only the page on scr
         examples: false,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );
@@ -427,6 +435,7 @@ it('asks in its own dialog before an open record loses unsaved edits', async () 
         examples: false,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );
@@ -490,6 +499,7 @@ it('cancels, restores and deletes selected deliveries after asking, each at its 
         examples: false,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );
@@ -577,6 +587,7 @@ it('filters with one row of tabs and says what an empty tab means', async () => 
         examples: false,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );
@@ -593,4 +604,56 @@ it('filters with one row of tabs and says what an empty tab means', async () => 
       'Planning estimate. Verify current road access and driver requirements. Tolls are not included.',
     ),
   ).toBeInTheDocument();
+});
+
+it('does not carry the plan named in the URL to another planning date', async () => {
+  sessionStorage.clear();
+  window.history.replaceState(
+    null,
+    '',
+    '/#/planning?date=2026-09-23&plan=3f0c1c1e-0000-4000-8000-00000000000a',
+  );
+  const reads: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path: string) => {
+      reads.push(path);
+      if (path.includes('/plans/'))
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({ detail: 'Record not found in this company.' }),
+        };
+      return {
+        ok: true,
+        json: async () =>
+          path.includes('/depot')
+            ? fixture.depot
+            : path.includes('/system-status')
+              ? {}
+              : (sourceResponse(path, [], []) ?? []),
+      };
+    }),
+  );
+  render(
+    <Workspace
+      depot={fixture.depot as Depot}
+      configuration={{
+        mode: 'local_demo',
+        company_name: 'Demo',
+        data_kind: 'SYNTHETIC',
+        examples: false,
+        map_style_url: '',
+        safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
+      }}
+    />,
+  );
+  await waitFor(() =>
+    expect(reads.some((path) => path.includes('/plans/3f0c1c1e-0000-4000-8000-00000000000a'))).toBe(true),
+  );
+  reads.length = 0;
+  fireEvent.change(screen.getByLabelText('Planning date'), { target: { value: '2026-09-24' } });
+  await waitFor(() => expect(window.location.hash).toBe('#/planning?date=2026-09-24'));
+  expect(reads.filter((path) => path.includes('/plans/3f0c1c1e-0000-4000-8000-00000000000a'))).toEqual([]);
 });

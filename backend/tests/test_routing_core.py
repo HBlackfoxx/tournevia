@@ -171,7 +171,11 @@ def test_truck_units_and_static_access_policy():
     options = costing(inputs().vehicles[0].data.routing, 'TRUCK_PREFER_NO_TOLLS')
     assert options['height'] == 3.6 and options['weight'] == 19 and options['axle_load'] == 11.5
     assert options['use_tolls'] == 0 and options['hgv_no_access_penalty'] == 43200
-    assert options['speed_types'] == []
+    assert options['speed_types'] == [] and options['top_speed'] == 90
+    assert options['speed_penalty_factor'] == 0  # A slower truck still takes the motorway.
+    # Up to 3.5 t a van drives like a car: the router's own limit applies.
+    van = inputs().vehicles[0].data.routing.model_copy(update={'gross_weight_kg': 3500})
+    assert 'top_speed' not in costing(van, 'TRUCK_STANDARD')
     assert not options['ignore_restrictions'] and not options['ignore_oneways'] and not options['ignore_access']
 
 

@@ -8,7 +8,7 @@ import pytest
 
 from app.planning import Leg, PlanningInput
 from app.routing import Deadline, Matrix, coordinates, meters, whole
-from app.spike import build_routes, points_and_profiles
+from app.spike import build_routes, points_and_profiles, profile_matrices
 from test_routing_core import small_input
 
 
@@ -152,6 +152,28 @@ def test_safety_margin_moves_the_departure_earlier_and_never_fails_a_valid_sched
     assert route.departure == origin + expected
     assert route.stops[0].service_start == origin + expected + 19
     assert result.validation == 'PASS', result.blocking_issues
+
+
+@pytest.mark.parametrize('extra,legs', [(0, [19, 20]), (10, [21, 22]), (100, [38, 40])])
+def test_the_companys_extra_travel_time_lengthens_every_leg_and_the_return(extra, legs):
+    model = PlanningInput.model_validate(small_input())
+    model.travel_time_extra_percent = extra
+    vehicle, order = model.vehicles[0].data, model.orders[0].data
+    order.service_seconds = 30
+    order.time_window.start = vehicle.available_window.start
+    order.time_window.end = vehicle.available_window.start + timedelta(seconds=1000)
+    vehicle.available_window.end = vehicle.available_window.start + timedelta(seconds=1000)
+    vehicle.cost.per_hour_minor = 3600
+    result = rebuild(model, model.seconds(vehicle.available_window.start), [19, 20])
+    route = result.routes[0]
+    # Rounded up to whole seconds, and part of the schedule, the driving time and the hourly cost.
+    assert [leg.duration_seconds for leg in route.legs] == legs and route.driving_seconds == sum(legs)
+    assert route.end - route.departure == sum(legs) + 30 == route.time_minor
+    assert result.validation == 'PASS', result.blocking_issues
+    # The solver plans with the same times, and unreachable connections stay unreachable.
+    engine = SimpleNamespace(unsnappable=lambda *_: [], matrix=lambda points, *_, **__: Matrix([[0, 100], [None, 0]], [[0, 5], [None, 0]]))
+    points, profiles = points_and_profiles(model)
+    assert profile_matrices(model, engine, points, profiles, Deadline.after(5))[0].durations == [[0, 100 + extra], [None, 0]]
 
 
 def test_manual_sequence_keeps_the_safety_margin_when_it_absorbs_waiting():

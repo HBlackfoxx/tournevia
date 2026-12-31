@@ -2,7 +2,7 @@ import { t, useLanguage } from './i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { components } from './api-types';
 import { Workspace } from './Workspace';
-import { api, ApiError, clearSessionData, setSession, type SessionRecord } from './api';
+import { api, ApiError, clearSessionData, sessionExpired, setSession, type SessionRecord } from './api';
 import { Login } from './AccountPanel';
 import { Onboarding } from './Onboarding';
 import { GuestLanguage, ThemeToggle } from './LanguageSettings';
@@ -42,6 +42,8 @@ export function App() {
     window.addEventListener('hashchange', follow);
     return () => window.removeEventListener('hashchange', follow);
   }, []);
+  // Set when the session ended while the workspace was reconnecting: it reconnects after signing in.
+  const reconnect = useRef(false);
   const current = useRef<Snapshot | null>(null);
   current.current = snapshot;
 
@@ -66,7 +68,10 @@ export function App() {
     const active = () => {
       if (Date.now() - last < ACTIVITY_REFRESH_MS) return;
       last = Date.now();
-      void api<SessionRecord>('session').catch(() => undefined); // A 401 here opens the sign-in dialog.
+      // The session ended while the page was idle: ask to sign in before anything more is typed.
+      api<SessionRecord>('session').catch((e: unknown) => {
+        if (e instanceof ApiError && e.status === 401) sessionExpired();
+      });
     };
     window.addEventListener('pointerdown', active);
     window.addEventListener('keydown', active);
@@ -110,7 +115,12 @@ export function App() {
         }
       } catch (error) {
         if (active) {
-          if (error instanceof ApiError && error.status === 401) {
+          if (error instanceof ApiError && error.status === 401 && current.current) {
+            // Keep the open workspace, and its unsaved work, behind the sign-in dialog.
+            reconnect.current = true;
+            setStatus('ready');
+            sessionExpired();
+          } else if (error instanceof ApiError && error.status === 401) {
             clearSessionData();
             setSnapshot(null);
             setStatus('signed-out');
@@ -157,9 +167,12 @@ export function App() {
             userId={snapshot.session.identity.user_id}
             onSignedIn={(record) => {
               setExpired(false);
-              if (record.identity.user_id === snapshot.session.identity.user_id)
+              const again = reconnect.current;
+              reconnect.current = false;
+              if (record.identity.user_id === snapshot.session.identity.user_id) {
                 setSnapshot({ ...snapshot, session: record });
-              else {
+                if (again) setAttempt((n) => n + 1);
+              } else {
                 setSnapshot(null);
                 setAttempt((n) => n + 1);
               }

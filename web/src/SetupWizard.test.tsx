@@ -131,6 +131,7 @@ it('opens the guide for the administrator who just set up a company, not for pla
     examples: false,
     map_style_url: '',
     safety_margin_minutes: 15,
+    travel_time_extra_percent: 0,
   };
   const view = render(<Workspace depot={depot} configuration={company} role="admin" welcome />);
   expect(await screen.findByRole('dialog', { name: 'Add your vehicles' })).toBeVisible();

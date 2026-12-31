@@ -602,7 +602,7 @@ Vite development-server workflow has not been separately exercised.
 | `GET/PUT /api/v1/orders/{id}` | Read / version-checked edit with coordinate-review reset |
 | `POST /api/v1/orders/activation` | Cancel (inactive) or restore several deliveries, each at its current version |
 | `POST /api/v1/orders/delete` | Delete deliveries for good, each at its current version; refused while a waiting or running calculation uses one |
-| `POST /api/v1/imports/{vehicles\|orders}?dry_run=true` | Exact-header UTF-8 CSV preview (optional trailing `priority,customer,ships_from`, or `max_stops,max_distance_m,max_driving_seconds,start,end`); `false` revalidates and commits atomically; `update_existing=true` lets rows change existing records, listed as `UPDATE` with their changed fields |
+| `POST /api/v1/imports/{vehicles\|orders}?dry_run=true` | Exact-header UTF-8 CSV preview (optional trailing `priority,customer,ships_from`, or `max_stops,max_distance_m,max_driving_seconds,start,end`); `false` revalidates and commits atomically; `update_existing=true` lets rows change existing records, listed as `UPDATE` with their changed fields; `versions` (the row versions of the preview, 0 for none) refuses the commit with 412 `IMPORT_CHANGED` if a record changed since |
 | `GET /api/v1/orders/{id}/access-check?vehicle_id=...` | Bounded saved-point road check using the selected owned truck |
 | `GET /api/v1/configuration` | Owned company name, SYNTHETIC/UNVERIFIED data kind and replaceable `MAP_STYLE_URL`; no credentials |
 | `POST /api/v1/optimization-jobs` | 202 with durable owned job, `Idempotency-Key` and atomic source snapshot; company/sample origin comes from the server-owned workspace |
@@ -610,8 +610,9 @@ Vite development-server workflow has not been separately exercised.
 | `GET /api/v1/jobs/{id}` | Current stage, status, safe failure or saved plan ID |
 | `GET /api/v1/system-status` | Worker guard held, routing service answering, company queue counts and oldest queue age |
 | `GET /api/v1/plans?service_date=...` | Paginated draft summaries without large input/result payloads |
-| `GET /api/v1/plans/{id}` | Saved input snapshot and current draft result, with version ETag and `sources_current` |
+| `GET /api/v1/plans/{id}` | Saved input snapshot and current draft result, with version ETag, `sources_current` and the day's `left_out` deliveries |
 | `POST /api/v1/plans/{id}/edits` | Queue an exact assignment/sequence on the same plan; requires `If-Match` and `Idempotency-Key` |
+| `POST /api/v1/plans/{id}/restore-previous` | Put back the routes the last edit replaced, as a DRAFT; requires `If-Match` |
 | `POST /api/v1/plans/{id}/finalize` | Version/source/re-validation/provenance gates and Ready-conflict check; requires `If-Match` and explicit partial-plan acceptance |
 | `GET /api/v1/plans/{id}/export.csv` | Current READY plan only; requires `If-Match`, rechecks sources and validation, neutralizes spreadsheet formulas; `?layout=spreadsheet` for French Excel |
 | `POST /api/v1/examples` | Add the example deliveries for `service_date`, and the example depot and vehicles if missing (admin) |
@@ -718,8 +719,11 @@ which the earlier 120 s default could not hold. A database statement failure (fo
 example a lock wait) fails only that job with `DATABASE_ERROR`; the worker exits
 only when its guard connection or singleton lock is actually lost.
 `MATRIX_CONCURRENCY` defaults to 1 and accepts 1–4. Set it above one only with
-matching provisioned routing workers and memory; it does not raise the ten-second
-HTTP timeout, whole-job deadline or 48-by-48 tile size. The
+matching provisioned routing workers and memory; it does not raise the 30-second
+limit of one routing request, the whole-job deadline or the 48-by-48 tile size. A routing
+service that needs longer than that fails the job with `ENGINE_TIMEOUT`: give it more
+processors and memory, or plan fewer deliveries or vehicle sizes at once. Four routing
+workers on four processors and 4 GB timed out on the regional 250-delivery day. The
 [regional resource profile](#regional-routing-resources) below exercises four.
 Each guard query has a 2-second statement timeout, with bounded connection/keepalive
 settings. The worker container has 2 GiB, two CPUs, 64 PIDs and a 96 MiB temporary
@@ -847,9 +851,12 @@ the sign-in page and public API documentation remain accessible without private
 records. Login requires the configured Origin and `X-VRP-Request: 1`. Other writes
 also require the session-bound `X-CSRF-Token` returned by GET/POST `/session`; the
 browser keeps it in memory. Neither passwords nor session bearer tokens are stored
-in browser storage. Logout/expiry clears pending private retry data from session
-storage and removes the workspace. Request bodies, including chunked login input,
-are limited to 1 MiB; validation responses omit raw input values.
+in browser storage. Logout, signing in as another user, or loading the page after the
+session ended clears pending private retry data from session storage and removes the
+workspace. When a session ends while a workspace is open, the workspace and its unsaved
+work stay behind the sign-in dialog, so sign out on a shared computer. Request bodies,
+including chunked login input, are limited to 1 MiB; validation responses omit raw input
+values.
 
 Sign-in failures use a generic message. Database-backed limits count failed
 attempts only, per 15 minutes. A browser that has not signed in to the account before
@@ -1034,12 +1041,16 @@ docker compose --env-file .env -f deploy/docker-compose.example.yml run --rm set
 `purge` deletes plans not updated, and finished calculations not finished, within the
 period (`--orders` also deletes deliveries dated before it). `erase-order` replaces one
 delivery's address with `[erased]`, clears its instructions and coordinates,
-deactivates it and deletes the plans and calculations that copied it; it refuses
+deactivates it and deletes the plans and calculations that copied it, found by the
+delivery itself or by its number; it refuses
 while a waiting or running calculation, or an edit of a plan, includes the delivery. A
 delivery already deleted in the application is found by its identifier in the plans and
 calculations that copied it, and those are deleted. `erase-customer` replaces a saved
 customer's name and address with `[erased]`, clears its instructions and entrance,
-deactivates it, and erases every delivery that names it as `erase-order` does.
+deactivates it, and erases every delivery that names it as `erase-order` does. It also
+deletes the plans and calculations with a copy of a delivery to that customer code, even
+if the delivery was deleted since or now names another customer, and works when only such
+copies remain. A plan of another customer's delivery that once had the same number stays.
 `erase-user` replaces an account's sign-in name and display name, disables it and ends
 its sessions; it refuses to erase the last active administrator. Backups keep earlier
 copies until they are pruned, so set the backup retention within the agreed period.
@@ -1053,15 +1064,16 @@ Unassigned work remains visible. Basemap or WebGL failure leaves the tables usab
 
 Move a delivery to another selected vehicle or the unassigned list, then use the
 sequence controls and **Recalculate these routes**. The worker follows that exact
-sequence, departing at each vehicle's availability start, reroutes every leg and
+sequence, leaves in time for each route's first window, reroutes every leg and
 independently validates it. It does not optimize the edit. An infeasible result is
 saved as a visibly failing draft so it can be corrected, never accepted for dispatch.
 
 The API reserves the current plan version, clears READY immediately and marks the
 old result stale while the edit runs. Duplicate retries return the same job;
 overlapping edits, changed versions and changed source records are rejected.
-Interrupted edits release their reservation with a visible error and stale results.
-An explicit new edit retries recalculation. A new optimization creates another plan
+A failed or interrupted edit releases its reservation with a visible error and leaves
+the plan as it was before, as a DRAFT; the browser offers the moves again. **Previous
+routes** puts back the result the last edit replaced. A new optimization creates another plan
 and does not preserve manual edits. A source change requires a fresh optimization.
 
 Finalization and CSV require current sources, current version, completed passing
@@ -1071,8 +1083,12 @@ PASS. Partial plans require explicit acceptance for the current version. Only on
 READY plan per day may dispatch a given vehicle or delivery: finalizing another plan
 that overlaps returns 409 `READY_CONFLICT` unless the request sets
 `replace_conflicting_ready`, which returns the overlapping plans to DRAFT in the same
-transaction. `GET /plans/{id}` reports `sources_current: false` once the depot or a
-selected record changed, before Ready/export refuse with `SOURCE_CHANGED`.
+transaction. `GET /plans/{id}` reports `sources_current: false`, with the names of the records, once the depot, a selected
+delivery or a selected vehicle as it works that day changed, before Ready/export refuse
+with `SOURCE_CHANGED`. Its `left_out` counts the day's active deliveries that are neither in
+this plan nor on a route of another READY plan that can stay Ready beside it; the plan's
+own unassigned deliveries are in `result.unassigned`. The review also names routes longer than six
+hours: Tournevia plans no breaks, so add them yourself.
 
 CSV rows carry the plan ID and version, export timestamp, the vehicle's departure and
 return, the codes of the depot or place it starts and ends at (`start_place`,
@@ -1110,9 +1126,11 @@ check; run `--company` and `--recovery` separately. It does not touch existing p
 ## Prepare source data
 
 Choose the delivery date in the browser, then import `examples/vehicles.csv` and
-`examples/orders.csv` or use the create forms. Preview shows row errors and
-insert/unchanged counts; commit rechecks all rows. An identifier conflict never
-overwrites an existing row. These CSVs contain two vehicles/two deliveries; they
+`examples/orders.csv` or use the create forms. Preview shows row errors,
+the insert, update and unchanged counts and the fields each existing record would
+change; commit rechecks all rows and refuses if a record changed since the preview. An
+API request without `update_existing=true` refuses rows that would change an existing
+record. These CSVs contain two vehicles/two deliveries; they
 are separate from the ten-delivery CLI fixture. Setup does not repeatedly seed
 fleet/orders or overwrite user edits. Deliveries can be deleted for good
 (`POST /api/v1/orders/delete`, each at its version), depots and places that nothing

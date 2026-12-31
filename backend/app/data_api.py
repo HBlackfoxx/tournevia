@@ -22,7 +22,7 @@ from app.records import (Customer, CustomerFilter, CustomerRecord, CustomerSumma
                          OrderInput, OrderRecord, OrderSummary, Vehicle, VehicleFilter, VehicleRecord, VehicleSummary,
                          Versioned, create_depot, customer_summary, delete_orders, find_row, list_records, make_main,
                          order_summary, record, remove_depot, set_active, vehicle_summary, write_depot, write_record)
-from app.routing import Deadline, EngineError, Valhalla
+from app.routing import Deadline, DeadlineExceeded, EngineError, RoutingTimeout, Valhalla
 
 
 Search = Annotated[str | None, Query(min_length=1, max_length=100,
@@ -99,6 +99,11 @@ class SafetyMarginSetting(Model):
                                'before its window ends (never before it opens). Validation still checks the real windows.')
 
 
+class TravelTimeSetting(Model):
+    percent: StrictInt = Field(ge=0, le=100, description="Added to the routing service's travel times, which know no "
+                               'traffic. Schedules, driving times and costs per hour all include it.')
+
+
 class SourceProblem(Model):
     code: str
     detail: str
@@ -125,6 +130,9 @@ def check_access(o: OrderRecord, v: VehicleRecord, depots: list[DepotRecord], en
             result.status = 'REACHABLE'
             result.message = 'Static road connection found within 50 m. Inspect the service and snapped points; this does not confirm legal or operational access.'
         return result
+    except (RoutingTimeout, DeadlineExceeded):
+        raise DataError(503, 'ACCESS_CHECK_FAILED', 'The routing service did not answer in time, so the point '
+                        'was not checked. Try again in a moment.') from None
     except EngineError as error:
         raise DataError(503, 'ACCESS_CHECK_FAILED', 'Road check failed: correct off-road pins or check local graph/service availability. '+str(error)) from None
 
@@ -224,6 +232,18 @@ def router(settings: Settings) -> APIRouter:
             if organization is None:
                 raise DataError(404, 'ORGANIZATION_MISSING', 'Workspace setup is incomplete.')
             organization.safety_margin_minutes = data.minutes
+        return data
+
+    @api.put('/workspace/travel-time', response_model=TravelTimeSetting, operation_id='setTravelTime')
+    def set_travel_time(data: TravelTimeSetting, request: Request):
+        """Set what new calculations add to every travel time. Saved plans keep the times they were
+        calculated with."""
+        require_admin(who(request))
+        with Session(request.app.state.engine) as session, session.begin():
+            organization = session.get(Organization, who(request).organization_id, with_for_update=True)
+            if organization is None:
+                raise DataError(404, 'ORGANIZATION_MISSING', 'Workspace setup is incomplete.')
+            organization.travel_time_extra_percent = data.percent
         return data
 
     def numbering_record(session: Session, owner: UUID) -> NumberingRecord:
@@ -425,7 +445,12 @@ def router(settings: Settings) -> APIRouter:
     async def import_data(kind: Kind, request: Request, response: Response, dry_run: bool = True,
                           update_existing: bool = Query(False, description=(
                               'Let a row for an existing identifier change that record; shown as UPDATE with its '
-                              'changed fields. A delivery row without coordinates keeps the saved point.'))):
+                              'changed fields. A delivery row without coordinates keeps the saved point, which needs a '
+                              'new review when the row changes the address or the customer.')),
+                          versions: Annotated[str | None, Query(max_length=3000, pattern='^[0-9]{1,9}(,[0-9]{1,9})*$', description=(
+                              'With dry_run=false, the `version` of every row of the preview in order, 0 for a new record, '
+                              'separated by commas: the import is refused with 412 IMPORT_CHANGED when a record was changed, '
+                              'added or deleted since. Omit it to import without that check.'))] = None):
         content = await uploaded(request)
         # Run database work and address lookups in a worker thread; streaming stays on the event loop.
         from starlette.concurrency import run_in_threadpool
@@ -438,7 +463,8 @@ def router(settings: Settings) -> APIRouter:
                 owner = who(request).organization_id
                 numbering = numbering_of(session, owner) if kind == 'orders' else None
                 result = import_csv(session, owner, kind, content, dry_run, locate,
-                                    numbering if numbering and numbering.format else None, paris_today(), update_existing)
+                                    numbering if numbering and numbering.format else None, paris_today(), update_existing,
+                                    [int(v) for v in versions.split(',')] if versions else None)
                 session.commit()
                 return result
         result = await run_in_threadpool(perform)

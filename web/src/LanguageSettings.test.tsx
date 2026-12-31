@@ -96,6 +96,7 @@ it('keeps a dispatcher selection while switching language and does not expose ad
         examples: false,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );

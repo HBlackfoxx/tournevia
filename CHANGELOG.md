@@ -4,6 +4,65 @@ What changed for the people who use, install or build on Tournevia. Before 1.0, 
 minor version may change the API, the file formats or the settings; each entry says
 what an existing installation has to do.
 
+## Unreleased
+
+Corrections from a full review of 0.9.0: results that were wrong, went unnoticed or were
+lost.
+
+- **A corrected address no longer keeps the old point.** Changing the address or the
+  customer of a delivery, a customer or a depot without moving its pin clears its
+  review, in the forms and in a CSV import. An import looks the new address up again,
+  or takes the entrance of the customer the row now names, and says which points to
+  check.
+- **Truck travel times are longer.** Trucks over 3.5 t were timed at up to 120 km/h on
+  motorways; they are now planned at 90 km/h at most, and may take another road where a
+  motorway no longer saves time. Expect earlier departures and longer days outside towns.
+- **Extra travel time**, a new setting under **Settings › Calculation**: a percentage
+  from 0 to 100, 0 by default, added to every travel time of new calculations, for
+  companies whose days take longer than the estimates, which know no traffic.
+- **Long calculations no longer stop at a ten-second routing request.** The limit is now
+  30 seconds. A routing service that is still too slow is reported as such, with what to
+  do, instead of asking the planner to correct records.
+- **A failed recalculation leaves the plan's routes as they were.** The plan used to
+  become invalid, although its routes were untouched. The moves are offered again as
+  unsaved changes. A Ready plan is then a Draft: mark it ready again.
+- **Previous routes**: a plan keeps the routes its last change replaced and can go back
+  to them.
+- **A plan stays valid when a change does not concern it**, such as a vehicle's hours on
+  another day. When it does, the plan names the records that changed.
+- **Forgotten deliveries are named**: a plan lists the day's active deliveries that are
+  neither in it nor on a route of another Ready plan that can stay Ready beside it.
+- **Routes longer than six hours are pointed out** before **Mark ready** and on the route
+  sheet, because Tournevia plans no breaks.
+- **An import no longer overwrites a change made after its preview**; it asks for a new
+  preview. A row without a delivery number that repeats a saved delivery is pointed out,
+  and one saved by somebody else after the preview stops the import.
+- **Unsaved moves survive the end of a session.** Signing in again as the same user
+  returns to them.
+- **Changing the planning date no longer keeps the open plan on screen**, which could
+  happen after a reload or an opened link: one day's routes under another day's date.
+- **Erasure finds copies in saved plans** by delivery number and customer code, also for
+  a delivery that was deleted or given to another customer.
+
+### Upgrading from 0.9.0
+
+- **Database.** Migration `0018_travel_times` runs during setup. It adds two columns and
+  gives plans whose last change had failed the state of their saved routes back. After it
+  runs, 0.9.0 cannot use the database: back up first.
+- **Saved plans** keep their travel times. A manual change of an older plan recalculates
+  it with the 90 km/h limit (extra travel time applies only to new calculations) and can
+  make a tight plan late; calculate the day again then.
+- **API clients.** Plans have new fields (`changed_sources`, `left_out`,
+  `has_previous_result`), and `input_data` has `travel_time_extra_percent`. After a failed
+  edit, `validation` is that of the saved result instead of `FAIL` and `result_stale` is
+  false: read `edit_error`. An update that changes the address or customer of a record
+  without moving its point returns `reviewed: false`; a second update confirms the point.
+  Import previews give each row a `version` and have three more warning codes
+  (`REVIEW_AGAIN`, `ALREADY_SAVED`, `CUSTOMER_ADDRESS_DIFFERS`). Failed jobs can report
+  `ENGINE_TIMEOUT` and `JOB_TIMEOUT` where they reported `ENGINE_FAILED`. New:
+  `PUT /api/v1/workspace/travel-time`, `POST /api/v1/plans/{id}/restore-previous` and the
+  optional `versions` of `POST /api/v1/imports/{kind}`.
+
 ## 0.9.0 — 18 December 2026
 
 Hardening from a code review of sign-in, accounts and deployment. No finding was a way

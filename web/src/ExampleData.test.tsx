@@ -116,6 +116,7 @@ it('marks example records, warns about them and never mixes them in one selectio
         examples: true,
         map_style_url: '',
         safety_margin_minutes: 15,
+        travel_time_extra_percent: 0,
       }}
     />,
   );

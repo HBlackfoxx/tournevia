@@ -14,9 +14,9 @@ Use same-origin browser sessions, an allowed Origin and CSRF tokens for writes. 
 | Session/accounts | `POST/GET/DELETE /session`; `PUT /preferences`; `GET/POST /users`, `PUT /users/{key}` |
 | Examples | `POST /examples` (example deliveries for a day); `POST /examples/remove` |
 | Data | `GET/PUT /depot` (the main depot); `GET/POST /depots`, `PUT/DELETE /depots/{key}`, `POST /depots/{key}/main`; vehicle/order list, create, read and update; `POST /orders/activation` and `/orders/delete`; `GET /orders/{key}/access-check` |
-| Import | `POST /imports/{kind}` for `vehicles` or `orders`, with `dry_run` and `update_existing` |
+| Import | `POST /imports/{kind}` for `vehicles` or `orders`, with `dry_run`, `update_existing` and `versions` (the row versions of the preview) |
 | Compute | `POST /optimization-jobs`; `GET /jobs`; `GET /jobs/{key}`; `GET /system-status` |
-| Review/edit | `GET /plans`; `GET /plans/{key}`; `POST /plans/{key}/edits` |
+| Review/edit | `GET /plans`; `GET /plans/{key}`; `POST /plans/{key}/edits`; `POST /plans/{key}/restore-previous` |
 | Finalize/export | `POST /plans/{key}/finalize`; `GET /plans/{key}/export.csv`; `GET /plans/{key}/sheets` |
 
 Finalization is a simple product state, not a compliance approval chain. The body is `{"accept_unassigned": false}` by default; require true to accept a partial plan. Warnings remain visible without a list of individual acknowledgment codes or declarations that the application cannot verify.
@@ -27,9 +27,9 @@ Return an integer `version` and quoted ETag for mutable records/plans. Writes th
 
 Optimization/edit submissions require `Idempotency-Key`. Scope it to organization, user and operation, including plan ID for edits. Store normalized request JSON and, for edits, the original expected plan version. Compare values directly. Same content returns the existing job; conflicting content returns 409. For an identical edit replay, return the original job before rechecking the original stale If-Match value. This handles a lost response without producing a second edit.
 
-Edit submission reserves the same plan in one transaction: increment version, clear READY/finalized_at, set PENDING and create the job. A second in-flight edit returns 409 `PLAN_BUSY`. Only the result for the reserved version can be saved. The client refreshes the plan and its new ETag after completion. Failed/interrupted recalculation must also clear the active-edit state so the user can retry.
+Edit submission reserves the same plan in one transaction: increment version, clear READY/finalized_at, set PENDING and create the job. A second in-flight edit returns 409 `PLAN_BUSY`. Only the result for the reserved version can be saved. The client refreshes the plan and its new ETag after completion. A failed or interrupted recalculation clears the active-edit state and leaves the plan as it was before, as a DRAFT, so it can be marked ready again; the client keeps the submitted moves until the job ends and offers them again as unsaved. The result an edit replaced is kept until the next edit: `POST /plans/{id}/restore-previous` puts it back as a DRAFT, and a second call undoes that. There is one such result, not a history.
 
-Compare selected source record versions before edits/finalization/export. A changed source returns `SOURCE_CHANGED` and requires a fresh solve against current values. Do not silently update the inputs of an old plan while retaining its old route calculation.
+Compare selected source records before edits/finalization/export: what the plan used counts, not a record's version, so a vehicle is compared as it works on the plan's day and a record saved again unchanged changes nothing. A changed source returns `SOURCE_CHANGED` with the names of the records and requires a fresh solve against current values. Do not silently update the inputs of an old plan while retaining its old route calculation.
 
 ## Status and errors
 
@@ -49,9 +49,9 @@ Lists use limit/offset with stable ID ordering, default 50 and maximum 250. Orde
 
 **Review.** Show a route table and map with synchronized selection, numbered stops, vehicle/route visibility controls and a persistent unassigned panel. Show service start/departure, loads, available capacity, return time, distance, driving/service/waiting time and elapsed operating cost. Display errors in text, not color alone. “Move to vehicle” and up/down controls are sufficient before drag-and-drop.
 
-**Editing.** Change the current draft in place. When recalculation is PENDING, clearly mark any existing route display as stale and disable finalization/export. A parseable invalid result remains a fixable draft. A routing failure states that the edit was not applied; do not show old geometry as a successful edit. A new optimize action warns that it does not preserve manual changes.
+**Editing.** Change the current draft in place. When recalculation is PENDING, clearly mark any existing route display as stale and disable finalization/export. A parseable invalid result remains a fixable draft. A routing failure states that the edit was not applied, keeps the plan as it was and offers the moves again; do not show old geometry as a successful edit. **Previous routes** goes back to the result before the last edit. A new optimize action warns that it does not preserve manual changes.
 
-**Ready/export.** One “Mark ready” action checks the current result and enables export. Editing a ready plan clears that state. Show a warning that previously downloaded routes must be redistributed. Include the plan ID, integer version and export timestamp in the file, without creating an export activity ledger. Mark ready re-runs the independent validator. Only one Ready plan per day may dispatch a given vehicle or delivery; a second overlapping plan returns `READY_CONFLICT`, and the dispatcher can explicitly replace the earlier plan, which returns it to Draft. The file carries the full schedule (departure from the vehicle's start place and return to its end place, named by their codes in `start_place` and `end_place`, then arrival, service start and stop departure) in Europe/Paris time; a spreadsheet layout (byte-order mark, semicolons) serves French Excel.
+**Ready/export.** One “Mark ready” action checks the current result and enables export. Before it, and on the Ready plan, the review names the day's active deliveries that the plan leaves out, and each route that lasts more than six hours: no break is planned, so the dispatcher adds the drivers' breaks. A long route's sheet says the same to the driver. The six hours are a reminder, not a check of driving or working-time rules. Editing a ready plan clears that state. Show a warning that previously downloaded routes must be redistributed. Include the plan ID, integer version and export timestamp in the file, without creating an export activity ledger. Mark ready re-runs the independent validator. Only one Ready plan per day may dispatch a given vehicle or delivery; a second overlapping plan returns `READY_CONFLICT`, and the dispatcher can explicitly replace the earlier plan, which returns it to Draft. The file carries the full schedule (departure from the vehicle's start place and return to its end place, named by their codes in `start_place` and `end_place`, then arrival, service start and stop departure) in Europe/Paris time; a spreadsheet layout (byte-order mark, semicolons) serves French Excel.
 
 **Route sheets.** A Ready plan also gives each vehicle with deliveries a driver's route sheet (`GET /plans/{key}/sheets`, optional `?vehicle=`), under the same checks as the CSV file. A sheet names the company, the day and plan version, where the vehicle leaves from and when, where it ends and when, its distance, driving time and load, then each delivery in driving order: delivery number, customer code, address, reviewed entrance point, service window, arrival, service start, departure, time on site, load, required equipment and instructions. The workspace prints one A4 page per vehicle and opens each stop and the end place in Google Maps or Waze at the reviewed entrance; those links stay clickable in a PDF saved from the print dialog. The sheet says that the navigation apps choose their own path, which may not suit the truck. A later driver application reads the same stop data.
 
@@ -74,7 +74,7 @@ change.
 The route list and actual road map share the desktop workspace. Narrow screens
 provide List/Map views. Drag stops or use keyboard-accessible vehicle, position
 and up/down controls; recalculate before marking Ready or exporting. Previous
-geometry and metrics remain explicitly stale during unsaved or failed edits.
+geometry and metrics remain explicitly stale during unsaved or pending edits.
 
 Editors display metres, cubic metres, kilometres, minutes and euros while sending
 the original integer API units. Paris clock-change times are validated, with an

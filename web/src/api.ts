@@ -82,6 +82,17 @@ export class ApiError extends Error {
     super(message);
   }
 }
+/** Whether the server refused the request itself. After an ended or replaced session it did not look at it, and
+ *  an earlier try may have arrived: the same submission, with its key, is then sent again. */
+export function refused(e: unknown): e is ApiError {
+  return (
+    e instanceof ApiError &&
+    e.status >= 400 &&
+    e.status < 500 &&
+    e.status !== 401 &&
+    e.code !== 'CSRF_REQUIRED'
+  );
+}
 type FieldProblem = { loc: string[]; msg: string; template?: string | null; values?: string[] };
 const wording = (e: FieldProblem) => (e.template ? t(e.template, ...(e.values ?? [])) : t(e.msg));
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {

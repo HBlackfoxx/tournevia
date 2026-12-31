@@ -513,6 +513,8 @@ export function Workspace({
                       setEditorDirty(false);
                       setRouteDirty(false);
                       setDay(next);
+                      // The plan the address named belongs to the day it was opened for.
+                      setRequestedPlan(null);
                       setOffset(0);
                       setSelectedOrders([]);
                       setSelectedVehicles([]);
@@ -1230,6 +1232,7 @@ export function Workspace({
                   mapStyle={configuration.map_style_url}
                   view={area === 'saved' ? 'saved' : 'planning'}
                   requestedPlanId={requestedPlan}
+                  sourceChanges={reload}
                   onPlanShown={setShownPlan}
                   onOpenPlan={() => setArea('planning')}
                   onDirtyChange={setRouteDirty}
@@ -1336,6 +1339,7 @@ export function Workspace({
                         ) : settings === 'calculation' ? (
                           <CalculationSettings
                             minutes={configuration.safety_margin_minutes ?? 15}
+                            percent={configuration.travel_time_extra_percent ?? 0}
                             onChanged={onReconnect}
                           />
                         ) : settings === 'examples' ? (

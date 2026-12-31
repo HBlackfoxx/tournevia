@@ -59,7 +59,7 @@ def test_edit_reserves_same_plan_replays_before_stale_version_and_saves_atomical
 
 
 @pytest.mark.parametrize('failure',['engine','interrupted','stale'])
-def test_failed_edit_does_not_look_applied_and_releases_reservation(database,failure):
+def test_a_failed_edit_leaves_the_plan_as_it_was_and_releases_its_reservation(database,failure):
     engine,_,settings=database;plan_id,snapshot,edit=saved_plan(database);job=edit_job(database,plan_id,edit)
     worker=Worker(settings)
     try:
@@ -74,20 +74,23 @@ def test_failed_edit_does_not_look_applied_and_releases_reservation(database,fai
             worker.close();worker=Worker(settings);worker.acquire()
         with Session(engine) as session:
             plan=session.get(Plan,plan_id)
-            assert plan.result['dataset']=='Test-only draft' and plan.result_stale
-            assert plan.validation=='FAIL' and plan.active_job_id is None and plan.version==(4 if failure=='stale' else 3)
+            # The routes were never touched, so they are valid again; the plan says the change was not applied.
+            assert plan.result['dataset']=='Test-only draft' and not plan.result_stale
+            assert plan.validation=='PASS' and plan.active_job_id is None and plan.version==(4 if failure=='stale' else 3)
+            assert plan.edit_error['code'] and plan.status=='DRAFT'
         if failure!='stale':assert edit_job(database,plan_id,edit,3,'retry').status=='QUEUED'
     finally:worker.close()
 
 
 def test_sources_checked_for_edit_finalize_export_and_foreign_ids(database):
     engine,_,settings=database;plan_id,snapshot,edit=saved_plan(database)
-    with Session(engine) as session,session.begin():session.get(Order,snapshot.orders[0].id).version+=1
+    with Session(engine) as session,session.begin():
+        row=session.get(Order,snapshot.orders[0].id);row.data={**row.data,'instructions':'New door code.'};row.version+=1
     for operation in [lambda s:submit_edit(s,settings.demo_organization_id,plan_id,edit,1,'new'),
                       lambda s:finalize(s,settings.demo_organization_id,plan_id,1,FinalizeRequest()),
                       lambda s:export_csv(s,settings.demo_organization_id,plan_id,1)]:
         with pytest.raises(DataError) as e,Session(engine) as session,session.begin():operation(session)
-        assert e.value.code=='SOURCE_CHANGED'
+        assert e.value.code=='SOURCE_CHANGED' and e.value.identifiers==[snapshot.orders[0].data.external_id]
     with TestClient(create_app(settings),base_url='http://localhost:8000') as client:
         for suffix in ('edits','finalize'):
             body=edit.model_dump(mode='json') if suffix=='edits' else {}

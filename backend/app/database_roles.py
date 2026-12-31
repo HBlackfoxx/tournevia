@@ -83,9 +83,9 @@ def grant_statements(database: str, runtime: str):
         yield sql.SQL('REVOKE ALL ON TABLE {} FROM PUBLIC, {}').format(identifier, role)
         yield sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(identifier, role)
     # SELECT FOR UPDATE of the company lock requires UPDATE on at least one column; address lookup,
-    # delivery numbering and the safety margin are the company settings the runtime role changes.
+    # delivery numbering, the safety margin and the travel times are the company settings the runtime role changes.
     yield sql.SQL('GRANT INSERT, UPDATE (id, public_address_lookup, order_number_format, order_number_start, '
-                  'safety_margin_minutes) ON public.organizations TO {}').format(role)
+                  'safety_margin_minutes, travel_time_extra_percent) ON public.organizations TO {}').format(role)
     for table in WRITABLE + EPHEMERAL:
         yield sql.SQL('GRANT INSERT, UPDATE ON TABLE public.{} TO {}').format(sql.Identifier(table), role)
     for table in EPHEMERAL:

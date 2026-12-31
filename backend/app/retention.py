@@ -17,7 +17,8 @@ import json
 import secrets
 from uuid import UUID
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.accounts import LoginSession, User
@@ -71,49 +72,72 @@ def purge(session: Session, owner: UUID, older_than_days: int, *, orders: bool =
     return {'plans': len(plan_ids), 'jobs': len(job_ids), 'orders': len(order_ids)}
 
 
+def _copies(session: Session, owner: UUID, orders: list[Order], *, number: str | None = None,
+            customer: str | None = None) -> tuple[set[UUID], set[UUID]]:
+    """Saved plans and calculations that copied these deliveries, a delivery with this number, or one naming
+    this customer. The number and the customer code find copies of deliveries that were deleted since, or
+    that no longer name the customer. A number can be given again after a deletion, so for a customer a copy
+    with the number of one of their deliveries counts only if it names nobody else. Raises while one of those
+    calculations is waiting or running."""
+    ids = [str(row.id) for row in orders]
+    numbers = [row.identifier for row in orders] + ([number] if number else [])
+
+    def copied(table):
+        item = func.jsonb_array_elements(table.input_data['orders'], type_=JSONB).column_valued('item')
+        named = item['data']['customer'].astext
+        numbered = item['data']['external_id'].astext.in_(numbers)
+        return select(item).where(or_(item['id'].astext.in_(ids), *([named == customer, and_(numbered, named.is_(None))]
+                                                                    if customer else [numbered]))).correlate(table).exists()
+
+    plan_ids = set(session.scalars(select(Plan.id).where(Plan.organization_id == owner, copied(Plan))))
+    # The plans' own jobs, edits of those plans included (an edit carries no copy of its own), and
+    # the calculations that copied a delivery.
+    job_ids = _jobs_of(session, plan_ids) | set(session.scalars(select(Job.id).where(Job.organization_id == owner, copied(Job))))
+    if job_ids and session.scalar(select(func.count()).select_from(Job).where(Job.id.in_(job_ids), Job.status.not_in(FINISHED))):
+        raise DataError(409, 'JOB_ACTIVE', 'A waiting or running calculation includes this delivery; cancel it first.')
+    return plan_ids, job_ids
+
+
+def _erase(session: Session, orders: list[Order], plan_ids: set[UUID], job_ids: set[UUID]) -> None:
+    _delete(session, plan_ids, job_ids)
+    for order in orders:
+        order.data = {**order.data, 'address': ERASED, 'instructions': '', 'location': None, 'active': False}
+        order.version += 1
+
+
 def erase_order(session: Session, owner: UUID, external_id: str, *, dry_run: bool = False) -> dict:
     """Erase one delivery's address, instructions and location, and delete calculations that copied them.
 
-    A delivery already deleted in the application is found by its identifier in the calculations that
+    A delivery already deleted in the application is found by its number in the calculations that
     copied it, so those copies can still be erased."""
     lock_owner(session, owner)
-    order = session.scalar(select(Order).where(Order.organization_id == owner, Order.identifier == external_id).with_for_update())
-    copied = [{'id': str(order.id)}] if order else [{'data': {'external_id': external_id}}]
-    plan_ids = set(session.scalars(select(Plan.id).where(Plan.organization_id == owner, Plan.input_data['orders'].contains(copied))))
-    # The plans' own jobs, edits of those plans included (an edit carries no copy of its own), and
-    # the calculations that copied the delivery.
-    job_ids = _jobs_of(session, plan_ids) | set(session.scalars(select(Job.id).where(
-        Job.organization_id == owner, Job.input_data['orders'].contains(copied))))
-    if order is None and not plan_ids and not job_ids:
+    orders = list(session.scalars(select(Order).where(Order.organization_id == owner, Order.identifier == external_id).with_for_update()))
+    plan_ids, job_ids = _copies(session, owner, orders, number=external_id)
+    if not orders and not plan_ids and not job_ids:
         raise DataError(404, 'NOT_FOUND', 'No delivery with that external ID in this company.')
-    if job_ids and session.scalar(select(func.count()).select_from(Job).where(Job.id.in_(job_ids), Job.status.not_in(FINISHED))):
-        raise DataError(409, 'JOB_ACTIVE', 'A waiting or running calculation includes this delivery; cancel it first.')
     if not dry_run:
-        _delete(session, plan_ids, job_ids)
-        if order is not None:
-            order.data = {**order.data, 'address': ERASED, 'instructions': '', 'location': None, 'active': False}
-            order.version += 1
-    return {'plans': len(plan_ids), 'jobs': len(job_ids), 'orders': 1 if order else 0}
+        _erase(session, orders, plan_ids, job_ids)
+    return {'plans': len(plan_ids), 'jobs': len(job_ids), 'orders': len(orders)}
 
 
 def erase_customer(session: Session, owner: UUID, code: str, *, dry_run: bool = False) -> dict:
     """Erase one saved customer's name, address, instructions and entrance, and with them every delivery
-    that names the customer (each as `erase_order` does). Nothing changes while one of those deliveries
-    is in a waiting or running calculation."""
+    that names the customer (each as `erase_order` does), and delete the calculations that copied one of
+    its deliveries, deleted ones included. Nothing changes while one of them is waiting or running."""
     lock_owner(session, owner)
     customer = session.scalar(select(Customer).where(Customer.organization_id == owner, Customer.identifier == code).with_for_update())
-    if customer is None:
+    orders = list(session.scalars(select(Order).where(
+        Order.organization_id == owner, Order.data['customer'].astext == code).order_by(Order.identifier).with_for_update()))
+    plan_ids, job_ids = _copies(session, owner, orders, customer=code)
+    if customer is None and not orders and not plan_ids and not job_ids:
         raise DataError(404, 'NOT_FOUND', 'No saved customer with that code in this company.')
-    totals = {'customers': 1, 'orders': 0, 'plans': 0, 'jobs': 0}
-    for external_id in session.scalars(select(Order.identifier).where(
-            Order.organization_id == owner, Order.data['customer'].astext == code).order_by(Order.identifier)).all():
-        for key, value in erase_order(session, owner, external_id, dry_run=dry_run).items():
-            totals[key] += value
     if not dry_run:
-        customer.data = {**customer.data, 'name': ERASED, 'address': ERASED, 'instructions': '', 'location': None,
-                         'active': False}
-        customer.version += 1
-    return totals
+        _erase(session, orders, plan_ids, job_ids)
+        if customer is not None:
+            customer.data = {**customer.data, 'name': ERASED, 'address': ERASED, 'instructions': '', 'location': None,
+                             'active': False}
+            customer.version += 1
+    return {'customers': 1 if customer else 0, 'orders': len(orders), 'plans': len(plan_ids), 'jobs': len(job_ids)}
 
 
 def erase_user(session: Session, owner: UUID, username: str, *, dry_run: bool = False) -> dict:

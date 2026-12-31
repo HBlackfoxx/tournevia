@@ -17,7 +17,16 @@ from app.planning import Leg, Policy, Truck
 
 
 class EngineError(RuntimeError):
-    pass
+    code = 'ENGINE_FAILED'
+
+
+class RoutingTimeout(EngineError):
+    """The routing service did not answer one request in REQUEST_SECONDS, twice when the deadline allowed it."""
+    code = 'ENGINE_TIMEOUT'
+
+
+class DeadlineExceeded(EngineError):
+    code = 'JOB_TIMEOUT'
 
 
 class MatrixSelfArcError(EngineError):
@@ -44,13 +53,14 @@ class Deadline:
     def remaining(self) -> float:
         left = self.end - time.monotonic()
         if left <= 0:
-            raise EngineError('Calculation deadline exceeded.')
+            raise DeadlineExceeded('Calculation deadline exceeded.')
         return left
 
 
-# One routing request may take this long; a timed-out request is retried once only if
-# the deadline still leaves this much and the margin for the retry.
-REQUEST_SECONDS = 10
+# One routing request may take this long; a timed-out request is retried once only if the deadline
+# still leaves this much and the margin for the retry. A 48-by-48 matrix tile of a regional day takes
+# the pinned router 10 to 20 s on a busy or small computer; the job deadline still bounds the whole.
+REQUEST_SECONDS = 30
 RETRY_MARGIN_SECONDS = 5
 
 
@@ -72,8 +82,22 @@ def coordinates(point: Location) -> tuple[float, float]:
     return point.longitude, point.latitude
 
 
+# The road data's speed limits are mostly those of cars, and the router otherwise lets every truck drive
+# up to 120 km/h. A planning assumption for travel times, not a statement of the legal limit of any road.
+HEAVY_TRUCK_KG = 3500
+HEAVY_TRUCK_KMH = 90
+
+
+def top_speed(truck: Truck) -> int | None:
+    """The fastest this truck is assumed to drive on any road, in km/h; None leaves the router's own limit."""
+    return HEAVY_TRUCK_KMH if truck.gross_weight_kg > HEAVY_TRUCK_KG else None
+
+
 def costing(truck: Truck, policy: Policy) -> dict:
-    return {'height': truck.height_mm/1000, 'width': truck.width_mm/1000,
+    # Without the penalty factor, the router also avoids every road faster than the truck's limit, so that
+    # trucks leave the motorway for a slower road; avoiding motorways is a routing policy of its own.
+    return {**({'top_speed': limit, 'speed_penalty_factor': 0} if (limit := top_speed(truck)) else {}),
+            'height': truck.height_mm/1000, 'width': truck.width_mm/1000,
             'length': truck.length_mm/1000, 'weight': truck.gross_weight_kg/1000,
             'axle_load': truck.axle_load_kg/1000, 'axle_count': truck.axle_count,
             'use_tolls': 0 if policy == 'TRUCK_PREFER_NO_TOLLS' else 0.5,
@@ -293,7 +317,7 @@ class Valhalla:
                 try:
                     results = [future.result(timeout=deadline.remaining()) for future in pending]
                 except TimeoutError as error:
-                    raise EngineError('Calculation deadline exceeded while waiting for a matrix tile.') from error
+                    raise DeadlineExceeded('Calculation deadline exceeded while waiting for a matrix tile.') from error
                 deadline.remaining()
                 # The pinned service can queue a replacement behind a busy
                 # internal worker even while another is idle. Complete and parse
@@ -362,7 +386,10 @@ class Valhalla:
             if status != 200:
                 raise ValueError('Unexpected routing service status.')
             data = json.loads(content)
-        except (TimeoutError, OSError, ValueError, http.client.HTTPException) as error:
+        except TimeoutError as error:
+            deadline.remaining()  # The whole calculation is out of time, not this one request.
+            raise RoutingTimeout('The routing service took too long to answer one request, so the calculation stopped.') from error
+        except (OSError, ValueError, http.client.HTTPException) as error:
             raise EngineError(f'Valhalla {action} failed ({failure_detail(error)}); no route result accepted.') from error
         if action == 'locate' and isinstance(data, list):
             return data
@@ -498,7 +525,7 @@ class Valhalla:
                 try:
                     results.extend(future.result(timeout=deadline.remaining()) for future in wave)
                 except TimeoutError as error:
-                    raise EngineError('Calculation deadline exceeded while waiting for a road path.') from error
+                    raise DeadlineExceeded('Calculation deadline exceeded while waiting for a road path.') from error
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
         return results
@@ -519,8 +546,10 @@ class Valhalla:
                 raise SnapError('start', self.snap_limit_m)
             if meters(coordinates(end), geometry[-1]) > self.snap_limit_m:
                 raise SnapError('end', self.snap_limit_m)
-            return Leg(from_order_id=from_id, to_order_id=to_id,
-                       duration_seconds=whole(leg['summary']['time']), distance_m=whole(leg['summary']['length'], 1000),
-                       geometry=geometry)
+            seconds, distance = whole(leg['summary']['time']), whole(leg['summary']['length'], 1000)
+            # A path faster than the truck's own limit, rounding aside, means the router did not apply it.
+            if (limit := top_speed(truck)) and distance > seconds*limit/3.6*1.02+30:
+                raise EngineError('The routing service ignored the speed limit of this truck; no route result accepted.')
+            return Leg(from_order_id=from_id, to_order_id=to_id, duration_seconds=seconds, distance_m=distance, geometry=geometry)
         except (KeyError, TypeError, ValueError) as error:
             raise EngineError('Incomplete or invalid Valhalla road path.') from error

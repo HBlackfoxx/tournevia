@@ -107,13 +107,26 @@ class PlanListItem(PlanSummary):
     known_cost_minor: int
 
 
+class LeftOut(Model):
+    """Active deliveries of the plan's day that are neither in it nor on a route of another Ready plan that
+    shares no vehicle or delivery with it (one that does returns to Draft when this plan is marked ready)."""
+    count: int = Field(ge=0)
+    without_reviewed_point: int = Field(ge=0, description='How many of them have no point, or one nobody reviewed yet.')
+    deliveries: list[str] = Field(max_length=10, description='The numbers of the first ones.')
+
+
 class PlanRecord(PlanSummary):
     input_data: PlanningInput
     result: Draft
+    # Why the last manual change was not applied; the plan is then as it was before it.
     edit_error: JobError | None
-    # False once the depot or a selected vehicle/delivery changed after this calculation;
-    # Ready and export then refuse with SOURCE_CHANGED until a fresh calculation.
+    # False once something this calculation used changed: the depot, or a selected vehicle (as it is
+    # that day) or delivery. Ready and export then refuse with SOURCE_CHANGED until a fresh calculation.
     sources_current: bool
+    changed_sources: list[str] = Field(max_length=10, description=(
+        'What changed: fleet numbers, delivery numbers and depot codes, the first ones.'))
+    left_out: LeftOut
+    has_previous_result: bool = Field(description='Whether the routes before the last manual change can be put back.')
 
 
 class Plan(Base):
@@ -138,6 +151,8 @@ class Plan(Base):
     active_job_id: Mapped[UUID | None]
     finalized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     edit_error: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    # The result the last manual change replaced, to put it back; one, not a history. Loaded only when used.
+    previous_result: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True),deferred=True)
 
 
 class Job(Base):
@@ -180,12 +195,6 @@ def now() -> datetime:
 
 def job_record(row: Job) -> JobRecord:
     return JobRecord.model_validate({key:getattr(row,key) for key in JobRecord.model_fields})
-
-
-def plan_record(row: Plan, *, sources_current: bool) -> PlanRecord:
-    return PlanRecord.model_validate({**{key:getattr(row,key) for key in PlanSummary.model_fields},
-                                      'input_data':row.input_data,'result':row.result,'edit_error':row.edit_error,
-                                      'sources_current':sources_current})
 
 
 AREA_TOO_WIDE_MESSAGE=('The depot and the selected deliveries are farther apart than this installation\'s routing allows '
@@ -255,7 +264,8 @@ def submit(session: Session, owner: UUID, request: OptimizationRequest, key: str
         inputs=PlanningInput(organization_id=owner,data_kind='SYNTHETIC' if organization.is_demo else 'ROUTED',service_date=request.service_date,
                              depot=depot,depots=used,vehicles=vehicles,orders=orders,routing_policy=request.routing_policy,
                              objective=request.objective,solver_time_limit_seconds=request.solver_time_limit_seconds,
-                             safety_margin_seconds=organization.safety_margin_minutes*60)
+                             safety_margin_seconds=organization.safety_margin_minutes*60,
+                             travel_time_extra_percent=organization.travel_time_extra_percent)
         points_and_profiles(inputs)
     except ValidationError:
         raise DataError(422,'INVALID_SELECTION','Select active records with windows and delivery dates inside the planning day.') from None
@@ -339,6 +349,7 @@ def save_result(session: Session, job_id: UUID, result: Draft) -> UUID:
                   validation=result.validation,result_stale=False,active_job_id=None,finalized_at=None,edit_error=None)
         session.add(plan)
     else:
+        plan.previous_result=plan.result
         plan.version+=1;plan.result=result.model_dump(mode='json');plan.updated_at=stamp
         plan.validation=result.validation;plan.result_stale=False;plan.active_job_id=None;plan.edit_error=None
     session.flush()

@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # PostgreSQL error codes for waiting too long on another transaction: statement timeout (most often a
 # lock wait under the 5 s limit), lock not available, deadlock and serialization failure.
 BUSY_STATES = {'57014', '55P03', '40P01', '40001'}
-SCHEMA_REVISION = '0017_safety_margin'
+SCHEMA_REVISION = '0018_travel_times'
 
 
 class Health(BaseModel):
@@ -61,6 +61,8 @@ class Configuration(BaseModel):
     examples: bool = False
     # Minutes before each window ends that new calculations keep free (app.planning).
     safety_margin_minutes: int = 15
+    # What new calculations add to the router's travel times, in percent (app.planning).
+    travel_time_extra_percent: int = 0
 
 
 def database_ready(session: Session, settings: Settings) -> bool:
@@ -212,11 +214,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lookup = {'address_lookup': service.attribution, 'address_lookup_source': service.source} if service else {}
         if settings.app_mode == 'local_demo':
             return Configuration(mode='local_demo', map_style_url=settings.map_style_url, company_name='Sample workspace',
-                                 **lookup, **({'safety_margin_minutes': organization.safety_margin_minutes}
+                                 **lookup, **({'safety_margin_minutes': organization.safety_margin_minutes,
+                                               'travel_time_extra_percent': organization.travel_time_extra_percent}
                                               if organization is not None else {}))
         return Configuration(mode=settings.app_mode, map_style_url=settings.map_style_url, **lookup,
                              company_name=organization.name, data_kind='SYNTHETIC' if organization.is_demo else 'UNVERIFIED',
-                             examples=examples, safety_margin_minutes=organization.safety_margin_minutes)
+                             examples=examples, safety_margin_minutes=organization.safety_margin_minutes,
+                             travel_time_extra_percent=organization.travel_time_extra_percent)
 
     @app.get('/api/v1/depot', response_model=DepotRecord, operation_id='getDepot', dependencies=[Depends(current_session)],
              responses={404: {'description': 'No depot provisioned'},

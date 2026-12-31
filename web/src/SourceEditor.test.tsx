@@ -78,6 +78,83 @@ describe('source editing', () => {
       reviewed: false,
     });
   });
+  it.each([
+    ['depot', false],
+    ['orders', true],
+  ] as const)(
+    'stays on the form after a new address when nothing is left to review there (%s)',
+    async (kind, reviewed) => {
+      const location = { latitude: 48.835, longitude: 2.375, reviewed };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => ({
+          ok: true,
+          json: async () => ({ ...row, version: 5, data: { ...row.data, location } }),
+        })),
+      );
+      const saved = vi.fn();
+      const depot = { id: 'depot', organization_id: 'company', version: 1, main: true, example: false };
+      const place = {
+        code: 'PARIS',
+        name: 'Paris',
+        kind: 'DEPOT',
+        address: 'Synthetic entrance',
+        location: row.data.location,
+      };
+      render(
+        <SourceEditor
+          selection={
+            (kind === 'depot' ? { kind, row: { ...depot, data: place } } : { kind, row }) as Parameters<
+              typeof SourceEditor
+            >[0]['selection']
+          }
+          day="2026-09-23"
+          style="https://maps.example/style"
+          points={[]}
+          vehicles={[]}
+          onSaved={saved}
+          onSelect={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      const address = screen.getByLabelText(kind === 'depot' ? 'Depot address' : 'Delivery address');
+      fireEvent.change(address, { target: { value: '1 Place Fictive, Versailles' } });
+      fireEvent.click(screen.getByRole('button', { name: SAVE }));
+      await waitFor(() => expect(saved).toHaveBeenCalled());
+      expect(saved.mock.calls[0][2]).toBeUndefined();
+    },
+  );
+  it('takes the review back when the address changes but the pin does not, and restores it with the address', async () => {
+    const fetch = vi.fn(async (_url: string, options: RequestInit) => ({
+      ok: true,
+      json: async () => ({ ...row, version: 5, data: JSON.parse(options.body as string) }),
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const saved = editor();
+    const warning = 'The address or customer changed but the pin did not. Save, then check the pin again.';
+    const address = screen.getByLabelText('Delivery address');
+    expect(screen.getByText(/Vehicle entrance reviewed on the map/)).toBeInTheDocument();
+    // Case, accents and punctuation do not make another address.
+    fireEvent.change(address, { target: { value: 'SYNTHETIC  éntrance.' } });
+    expect(screen.getByText(/Vehicle entrance reviewed on the map/)).toBeInTheDocument();
+    fireEvent.change(address, { target: { value: '1 Place Fictive, Versailles' } });
+    expect(screen.getAllByText(warning, { exact: false }).length).toBeGreaterThan(0);
+    const review = screen.getByLabelText('I reviewed this vehicle entrance on the map');
+    expect(review).not.toBeChecked();
+    expect(review).toBeDisabled();
+    fireEvent.change(address, { target: { value: 'Synthetic entrance' } });
+    expect(review).toBeChecked();
+    fireEvent.change(address, { target: { value: '1 Place Fictive, Versailles' } });
+    fireEvent.click(screen.getByRole('button', { name: SAVE }));
+    await waitFor(() => expect(saved).toHaveBeenCalled());
+    // Saved, the editor opens the pin that now needs a look.
+    expect(saved.mock.calls[0][2]).toBe('location');
+    expect(JSON.parse(fetch.mock.calls[0][1].body as string).location).toEqual({
+      latitude: 48.835,
+      longitude: 2.375,
+      reviewed: false,
+    });
+  });
   it('keeps edits and shows a stale-version failure', async () => {
     vi.stubGlobal(
       'fetch',

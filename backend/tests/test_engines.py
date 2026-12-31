@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from app.fleet import Location
 from app.optimization import decode_solution, prepare, run_vroom
 from app.planning import DIMENSIONS, PlanningInput, Truck, Unassigned, SyntheticDraft
-from app.routing import Deadline, EngineError, Matrix, Valhalla, coordinates, parse_matrix
+from app.routing import Deadline, EngineError, Matrix, Valhalla, coordinates, costing, parse_matrix
 from app.spike import calculate
 from app.validation import validate
 from app.edits import EditRequest, reroute
@@ -235,6 +235,21 @@ def test_recovered_complex_restriction_pins_produce_valid_full_coverage(objectiv
     result=calculate(model,engine)
     assert result.validation=='PASS',result.blocking_issues
     assert not result.unassigned and sum(len(r.stops) for r in result.routes)==3
+
+
+def test_a_heavy_truck_keeps_the_motorway_at_its_own_speed():
+    """On this pair the motorway stays the faster way at 90 km/h; the router must not avoid it for being a fast road."""
+    from benchmarks.regional import regional_input
+    model=regional_input(PlanningInput.model_validate_json(FIXTURE.read_text()))
+    engine=Valhalla(os.environ.get('VALHALLA_URL','http://host.docker.internal:8002'),'regional')
+    truck=model.vehicles[0].data.routing;assert truck.gross_weight_kg>3500
+    pair=[model.orders[42].data.location,model.orders[112].data.location]
+    leg=engine.leg(*pair,truck,'TRUCK_STANDARD',Deadline.after(30))
+    options=costing(truck,'TRUCK_STANDARD');del options['speed_penalty_factor']
+    avoiding=engine.post('route',{'locations':[{'lon':p.longitude,'lat':p.latitude} for p in pair],'costing':'truck',
+                                   'costing_options':{'truck':options}},Deadline.after(30))
+    assert leg.duration_seconds<avoiding['trip']['summary']['time']-60
+    assert leg.distance_m/leg.duration_seconds*3.6<=90
 
 
 def controlled_input(tall_only=False):

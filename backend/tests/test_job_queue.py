@@ -75,7 +75,7 @@ def test_cancelling_an_edit_releases_its_plan(database):
     cancel(database, job.id)
     with Session(engine) as session:
         plan = session.get(Plan, plan_id)
-        assert plan.active_job_id is None and plan.validation == 'FAIL' and plan.result_stale
+        assert plan.active_job_id is None and plan.validation == 'PASS' and not plan.result_stale
         assert plan.edit_error['code'] == 'CANCELLED'
         assert session.get(Job, job.id).status == 'FAILED'
 

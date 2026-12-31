@@ -9,7 +9,7 @@ import pytest
 
 from app.optimization import run_vroom
 from app.planning import DIMENSIONS, Leg, PlanningInput, Unassigned
-from app.routing import Deadline, EngineError, Matrix, coordinates, meters, whole
+from app.routing import Deadline, DeadlineExceeded, EngineError, Matrix, coordinates, meters, whole
 from app.spike import build_routes, points_and_profiles
 from app.validation import validate
 from test_routing_core import small_input
@@ -109,11 +109,11 @@ def test_native_process_timeout_and_output_budget(tmp_path):
     import time
     script = tmp_path/'slow'; script.write_text('#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n'); script.chmod(0o755)
     start = time.monotonic()
-    with pytest.raises(EngineError, match='Solver process deadline exceeded'):
+    with pytest.raises(DeadlineExceeded, match='Solver process deadline exceeded'):
         run_vroom({}, 1, Deadline.after(4.5), str(script))  # Killed at its 1 s limit plus exit margin.
     assert 3.5 < time.monotonic()-start < 6
     start = time.monotonic()
-    with pytest.raises(EngineError, match='Too little of the job deadline remains'):
+    with pytest.raises(DeadlineExceeded, match='Too little of the job deadline remains'):
         run_vroom({}, 1, Deadline.after(.15), str(script))  # Refused before starting the solver.
     assert time.monotonic()-start < 1
     script.write_text('#!/usr/bin/env python3\nimport sys\nsys.stdout.write("x"*5000000)\n')

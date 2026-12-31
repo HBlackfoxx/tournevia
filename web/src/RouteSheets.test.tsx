@@ -127,6 +127,8 @@ it("prints each vehicle's day: its places, stops in order, times, load and navig
   expect(within(van).getByText('Ready plan · version 4', { exact: false })).toBeVisible();
   // It leaves from the driver's home and ends at the depot.
   expect(within(van).getByText('Loads and leaves')).toBeVisible();
+  // Under six hours: nothing about breaks.
+  expect(within(van).queryByText(/include no break/)).toBeNull();
   expect(within(van).getByText('Ends')).toBeVisible();
   expect(within(van).getByText('20 Rue de Paris 93100 Montreuil')).toBeVisible();
   expect(within(van).getByText('4 Euro pallets · 1,200 kg · 2.4 m³')).toBeVisible();
@@ -206,4 +208,19 @@ it('says why the sheets are unavailable and leads back to the plan', async () =>
     `#/planning?plan=${PLAN}`,
   );
   await waitFor(() => expect(screen.getByRole('button', { name: 'Print' })).toBeDisabled());
+});
+
+it('tells a driver whose day is longer than six hours that its times include no break', async () => {
+  const long = structuredClone(data);
+  long.sheets[0].arrival = at('13:31');
+  long.sheets[1].arrival = at('14:00');
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({ ok: true, json: async () => long })),
+  );
+  render(<RouteSheetsPage route={{ plan: PLAN, version: 4 }} />);
+  const van = await screen.findByRole('article', { name: 'Route sheet VUL-07' });
+  expect(within(van).getByText(/^This day lasts 6.h.01.min and its times include no break\.$/)).toBeVisible();
+  // Exactly six hours is not over six.
+  expect(screen.getAllByText(/include no break/)).toHaveLength(1);
 });

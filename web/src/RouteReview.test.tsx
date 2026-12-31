@@ -12,7 +12,7 @@ import {
   routeColors,
   tightestLoad,
 } from './RouteReview';
-import type { Plan } from './api';
+import type { Job, Plan } from './api';
 
 vi.mock('./MapPanel', () => ({
   MapPanel: ({
@@ -70,6 +70,9 @@ function plan(): Plan {
     finalized_at: null,
     edit_error: null,
     sources_current: true,
+    changed_sources: [],
+    left_out: { count: 0, without_reviewed_point: 0, deliveries: [] },
+    has_previous_result: false,
     input_data: input,
     result: {
       status: 'DRAFT',
@@ -267,13 +270,60 @@ describe('manual route review', () => {
       replace_conflicting_ready: true,
     });
   });
+  it('withdraws the question about another Ready plan once the routes on screen are others', async () => {
+    const p = structuredClone(plan());
+    p.input_data.data_kind = 'ROUTED';
+    p.result.data_kind = 'ROUTED';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 409,
+        json: async () => ({ code: 'READY_CONFLICT', detail: 'Another Ready plan.' }),
+      })),
+    );
+    render(<RouteReview plan={p} mapStyle="" onJob={vi.fn()} onRefresh={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText('I accept the unassigned deliveries in this partial plan'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mark ready' }));
+    expect(await screen.findByRole('button', { name: 'Replace the other Ready plan' })).toBeEnabled();
+    fireEvent.click(screen.getByText('Select first map stop'));
+    fireEvent.click(screen.getByLabelText(`Move ${first.data.external_id} down`));
+    expect(screen.queryByRole('button', { name: 'Replace the other Ready plan' })).not.toBeInTheDocument();
+  });
+  it('offers no new calculation over unsaved moves, and forgets a refusal once the plan is read again', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 412,
+        json: async () => ({ code: 'PLAN_CHANGED', detail: 'Plan changed.' }),
+      })),
+    );
+    render(
+      <>
+        <RouteReview plan={plan()} mapStyle="" onPrepare={vi.fn()} onJob={vi.fn()} onRefresh={vi.fn()} />
+        <ConfirmHost />
+      </>,
+    );
+    expect(screen.getByRole('button', { name: 'New calculation' })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Select first map stop'));
+    fireEvent.click(screen.getByLabelText(`Move ${first.data.external_id} down`));
+    expect(screen.queryByRole('button', { name: 'New calculation' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Recalculate these routes'));
+    expect(await screen.findByText('Plan changed.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard moves and reload' }));
+    await waitFor(() => expect(screen.queryByText('Plan changed.')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'New calculation' })).toBeInTheDocument();
+  });
   it('blocks Ready and export once the plan inputs changed', () => {
     const p = structuredClone(plan());
     p.input_data.data_kind = 'ROUTED';
     p.result.data_kind = 'ROUTED';
     p.sources_current = false;
+    p.changed_sources = ['LIV-7'];
     const v = render(<RouteReview plan={p} mapStyle="" onJob={vi.fn()} onRefresh={vi.fn()} />);
-    expect(screen.getByText(/changed after this calculation/)).toBeInTheDocument();
+    expect(screen.getByText(/changed after this calculation/)).toHaveTextContent('Changed: LIV-7.');
     fireEvent.click(screen.getByLabelText('I accept the unassigned deliveries in this partial plan'));
     expect(screen.getByRole('button', { name: 'Mark ready' })).toBeDisabled();
     const ready = {
@@ -362,21 +412,185 @@ describe('manual route review', () => {
     expect(fetch.mock.calls[0][1].body).toBe(fetch.mock.calls[1][1].body);
     expect(fetch.mock.calls[0][1].headers).toEqual(fetch.mock.calls[1][1].headers);
   });
-  it('marks pending and failed geometry stale and disables pending edits', () => {
+  it('marks pending geometry stale and disables pending edits', () => {
     const p = { ...plan(), validation: 'PENDING' as const, active_job_id: 'job', result_stale: true };
     const v = view(p);
     expect(screen.getByText(/Recalculation pending/)).toBeInTheDocument();
     fireEvent.click(screen.getByText('Select first map stop'));
     expect(screen.getByLabelText(`Move ${first.data.external_id} down`)).toBeDisabled();
-    v.rerender(
-      <RouteReview
-        plan={{ ...p, validation: 'FAIL', active_job_id: null }}
-        mapStyle="https://maps.example/style"
-        onJob={vi.fn()}
-        onRefresh={vi.fn()}
-      />,
+    v.rerender(<RouteReview plan={plan()} mapStyle="" onJob={vi.fn()} onRefresh={vi.fn()} />);
+    expect(screen.queryByText(/are stale/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(`Move ${first.data.external_id} down`)).toBeEnabled();
+  });
+  it.each([false, true])(
+    'keeps the submitted moves when their calculation fails (review closed meanwhile: %s)',
+    async (closed) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => ({ ok: true, json: async () => ({ id: 'edit-job' }) })),
+      );
+      const show = (p: Plan) => <RouteReview plan={p} mapStyle="" onJob={job} onRefresh={vi.fn()} />;
+      const job = vi.fn();
+      const v = render(show(plan()));
+      fireEvent.click(screen.getByText('Select first map stop'));
+      fireEvent.click(screen.getByLabelText(`Move ${first.data.external_id} down`));
+      fireEvent.click(screen.getByText('Recalculate these routes'));
+      await waitFor(() => expect(job).toHaveBeenCalled());
+      v.rerender(
+        show({ ...plan(), version: 2, validation: 'PENDING', active_job_id: 'edit-job', result_stale: true }),
+      );
+      expect(screen.queryByText('Manual route changes are pending.')).not.toBeInTheDocument();
+      const failed = {
+        ...plan(),
+        version: 3,
+        edit_error: {
+          code: 'ENGINE_TIMEOUT',
+          message: 'The routing service took too long.',
+          request_id: 'edit-job',
+        },
+      };
+      if (closed) {
+        v.unmount();
+        render(show(failed));
+      } else v.rerender(show(failed));
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'The last change was not applied: the saved routes are the ones from before it. The routing service took too long. Your records need no correction. Recalculate the same change',
+      );
+      expect(screen.getByText('Manual route changes are pending.')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: `1. ${second.data.external_id}` })).toBeInTheDocument();
+      // The next submission is made against the current version.
+      expect(screen.getByText('Recalculate these routes')).toBeEnabled();
+      expect(sessionStorage).toHaveLength(0);
+    },
+  );
+  it('drops submitted moves once applied, and offers refused ones again when the plan moved on since', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({ id: 'edit-job' }) })),
     );
-    expect(screen.getByText(/edit was not applied/)).toBeInTheDocument();
+    const ended = (status: string) => [{ id: 'edit-job', status } as Job];
+    const other = { code: 'ENGINE_FAILED', message: 'Somebody else’s change.', request_id: 'other' };
+    for (const [later, jobs, again] of [
+      [{ ...plan(), version: 3 }, undefined, false],
+      [{ ...plan(), version: 5, edit_error: other }, ended('SUCCEEDED'), false],
+      // Refused, then somebody marked the plan Ready: the plan itself no longer says so.
+      [{ ...plan(), version: 4, status: 'READY' }, ended('FAILED'), true],
+    ] as [Plan, Job[] | undefined, boolean][]) {
+      const onJob = vi.fn();
+      const show = (p: Plan, known?: Job[]) => (
+        <RouteReview plan={p} jobs={known} mapStyle="" onJob={onJob} onRefresh={vi.fn()} />
+      );
+      const v = render(show(plan()));
+      fireEvent.click(screen.getByText('Select first map stop'));
+      fireEvent.click(screen.getByLabelText(`Move ${first.data.external_id} down`));
+      fireEvent.click(screen.getByText('Recalculate these routes'));
+      await waitFor(() => expect(onJob).toHaveBeenCalled());
+      // The plan can be read before its calculation is.
+      v.rerender(show(later));
+      expect(screen.queryByText('Manual route changes are pending.')).not.toBeInTheDocument();
+      v.rerender(show(later, jobs));
+      expect(!!screen.queryByText('Manual route changes are pending.')).toBe(again);
+      expect(
+        screen.getByRole('button', { name: `1. ${(again ? second : first).data.external_id}` }),
+      ).toBeInTheDocument();
+      expect(!!screen.queryByText('Keep my moves on the latest version')).toBe(again);
+      expect(sessionStorage).toHaveLength(0);
+      cleanup();
+    }
+  });
+  it.each([
+    [412, 'PLAN_CHANGED'],
+    [429, 'QUEUE_FULL'],
+    [401, 'SIGN_IN_REQUIRED'],
+    [403, 'CSRF_REQUIRED'],
+  ])('keeps the moves of a retried submission that is refused with %s', async (status, code) => {
+    let count = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        if (++count === 1) throw new Error('Lost response');
+        return { ok: false, status, json: async () => ({ detail: 'Refused.', code }) };
+      }),
+    );
+    const before = view();
+    fireEvent.click(screen.getByText('Select first map stop'));
+    fireEvent.click(screen.getByLabelText(`Move ${first.data.external_id} down`));
+    fireEvent.click(screen.getByText('Recalculate these routes'));
+    await screen.findByRole('alert');
+    before.unmount();
+    const refresh = vi.fn();
+    render(<RouteReview plan={plan()} mapStyle="" onJob={vi.fn()} onRefresh={refresh} />);
+    fireEvent.click(screen.getByText('Retry edit submission'));
+    await screen.findByText('Refused.');
+    if (status === 401 || status === 403) {
+      // It may have arrived before the session ended: the same submission is sent again after signing in.
+      expect(screen.getByText('Retry edit submission')).toBeEnabled();
+      expect(sessionStorage).toHaveLength(1);
+    } else {
+      expect(screen.getByText('Manual route changes are pending.')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: `1. ${second.data.external_id}` })).toBeInTheDocument();
+      expect(sessionStorage).toHaveLength(0);
+    }
+    expect(refresh).toHaveBeenCalledTimes(status === 412 ? 1 : 0);
+  });
+  it('puts the previous routes back, after a question for a Ready plan', async () => {
+    const fetch = vi.fn(async (_url: string, _options: RequestInit) => ({
+      ok: true,
+      json: async () => ({}),
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const refresh = vi.fn();
+    const show = (p: Plan) => (
+      <>
+        <RouteReview plan={p} mapStyle="" onJob={vi.fn()} onRefresh={refresh} />
+        <ConfirmHost />
+      </>
+    );
+    const v = render(show(plan()));
+    expect(screen.queryByRole('button', { name: 'Previous routes' })).not.toBeInTheDocument();
+    v.rerender(show({ ...plan(), version: 3, has_previous_result: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Previous routes' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    expect(fetch.mock.calls[0][0]).toBe('/api/v1/plans/plan/restore-previous');
+    expect(fetch.mock.calls[0][1]).toMatchObject({ method: 'POST', headers: { 'If-Match': '"3"' } });
+    // A second press waits for the plan as it is now.
+    expect(screen.getByRole('button', { name: 'Previous routes' })).toBeDisabled();
+    v.rerender(show({ ...plan(), version: 4, status: 'READY', has_previous_result: true }));
+    expect(screen.getByRole('status')).toHaveTextContent('The previous routes are back.');
+    fireEvent.click(screen.getByRole('button', { name: 'Previous routes' }));
+    const question = await screen.findByRole('alertdialog', { name: /This Ready plan returns to Draft/ });
+    expect(fetch).toHaveBeenCalledOnce();
+    fireEvent.click(within(question).getByRole('button', { name: 'Go back' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  });
+  it('names the active deliveries of the day that the plan leaves out, before and after Ready', () => {
+    const p = plan();
+    p.left_out = { count: 12, without_reviewed_point: 1, deliveries: ['LIV-1', 'LIV-2'] };
+    const v = view(p);
+    const note = () => screen.getByText(/12 active deliveries of this day are not in this plan:/);
+    expect(note()).toHaveTextContent(
+      'LIV-1, LIV-2 and 10 more. 1 of them waits for its point to be reviewed. Open the deliveries',
+    );
+    expect(within(note()).getByRole('link')).toHaveAttribute('href', `#/orders?date=${p.service_date}`);
+    v.rerender(
+      <RouteReview plan={{ ...p, status: 'READY' }} mapStyle="" onJob={vi.fn()} onRefresh={vi.fn()} />,
+    );
+    expect(note()).toBeInTheDocument();
+    v.rerender(<RouteReview plan={plan()} mapStyle="" onJob={vi.fn()} onRefresh={vi.fn()} />);
+    expect(screen.queryByText(/not in this plan/)).not.toBeInTheDocument();
+  });
+  it('warns before approval about a route longer than six hours, whose times include no break', () => {
+    const p = plan(),
+      route = p.result.routes[0];
+    route.end = route.departure + 6 * 3600;
+    const v = view(p);
+    expect(screen.queryByText(/no break is planned/)).not.toBeInTheDocument();
+    const long = structuredClone(p);
+    long.result.routes[0].end += 65 * 60;
+    v.rerender(<RouteReview plan={long} mapStyle="" onJob={vi.fn()} onRefresh={vi.fn()} />);
+    expect(screen.getByText(/1 route lasts more than 6 h and no break is planned:/)).toHaveTextContent(
+      `${p.input_data.vehicles[0].data.fleet_number} (7 h 05 min). Plan the breaks yourself: these times include none.`,
+    );
   });
   it('formats elapsed time correctly across Paris daylight-saving transitions', () => {
     expect(parisTime('2026-03-29', 0)).toBe('00:00');
@@ -713,7 +927,11 @@ it('calls a vehicle without deliveries not used, with nothing to show on the map
 it('says the safety margin a plan was calculated with, and why a delivery may have stayed unassigned', () => {
   const p = plan();
   p.input_data.safety_margin_seconds = 900;
+  p.input_data.travel_time_extra_percent = 15;
   view(p);
+  expect(screen.getByText('Travel times').nextElementSibling).toHaveTextContent(
+    'Estimated without traffic, plus 15%',
+  );
   expect(screen.getByText('Safety margin').nextElementSibling).toHaveTextContent(
     '15 min before each window ends',
   );

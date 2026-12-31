@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { savedVehicles } from './test-server';
 import { describe, expect, it, vi } from 'vitest';
-import { App } from './App';
+import { ACTIVITY_REFRESH_MS, App } from './App';
 import { sessionExpired } from './api';
 import fixture from '../../backend/tests/fixtures/paris-ten.json';
 
@@ -299,21 +299,75 @@ describe('workspace connection', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('clears the retained workspace when reconnect finds an expired session', async () => {
-    const fetch = healthyFetch();
-    vi.stubGlobal('fetch', fetch);
-    render(<App />);
-    await screen.findByText('Connected');
-    const normal = healthyFetch();
-    fetch.mockImplementation(async (url) =>
-      url.endsWith('/session')
-        ? { ok: false, status: 401, json: async () => ({ detail: 'Sign in to continue.' }) }
-        : normal(url),
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Check connection' }));
-    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Deliveries' })).not.toBeInTheDocument();
-  });
+  it.each(['a connection check', 'using the page again after a pause'])(
+    'keeps unsaved work behind the sign-in dialog when %s finds the session ended',
+    async (found) => {
+      const normal = healthyFetch();
+      let signedIn = true;
+      const account = {
+        identity: {
+          user_id: 'planner-a',
+          organization_id: 'company',
+          username: 'planner',
+          display_name: 'Planner A',
+          role: 'planner',
+        },
+        csrf_token: 'token',
+        expires_at: '2026-09-23T18:00:00Z',
+      };
+      const fetch = vi.fn(async (url: string, options: RequestInit = {}) => {
+        if (url.endsWith('/session')) {
+          if (options.method === 'POST') signedIn = true;
+          return signedIn
+            ? { ok: true, json: async () => account }
+            : { ok: false, status: 401, json: async () => ({ detail: 'Sign in to continue.' }) };
+        }
+        if (url.endsWith('/configuration'))
+          return {
+            ok: true,
+            json: async () => ({
+              mode: 'shared',
+              data_kind: 'SYNTHETIC',
+              map_style_url: 'https://m.example',
+            }),
+          };
+        if (url.includes('/orders?')) return { ok: true, json: async () => fixture.orders };
+        return normal(url);
+      });
+      vi.stubGlobal('fetch', fetch);
+      const clock = vi.spyOn(Date, 'now');
+      render(<App />);
+      await screen.findByText('Connected');
+      fireEvent.change(screen.getByLabelText('Planning date'), { target: { value: '2026-09-23' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Deliveries' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit DEMO-ORDER-001' }));
+      const priority = screen.getByLabelText('Priority (0–100)');
+      fireEvent.change(priority, { target: { value: '37' } });
+      sessionStorage.setItem('vrp-edit:plan', 'retry-key');
+      signedIn = false;
+      if (found === 'a connection check')
+        fireEvent.click(screen.getByRole('button', { name: 'Check connection' }));
+      else {
+        clock.mockReturnValue(Date.now() + ACTIVITY_REFRESH_MS + 1000);
+        fireEvent.pointerDown(document.body);
+      }
+      const dialog = await screen.findByRole('dialog', { name: 'Your session has expired' });
+      expect(priority).toHaveValue(37);
+      expect(sessionStorage.getItem('vrp-edit:plan')).toBe('retry-key');
+      fireEvent.change(within(dialog).getByLabelText('Username'), { target: { value: 'planner' } });
+      fireEvent.change(within(dialog).getByLabelText('Password'), {
+        target: { value: 'synthetic passphrase' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Sign in' }));
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Your session has expired' })).not.toBeInTheDocument(),
+      );
+      expect(await screen.findByText('Connected')).toBeInTheDocument();
+      expect(screen.getByLabelText('Priority (0–100)')).toBe(priority);
+      expect(priority).toHaveValue(37);
+      clock.mockRestore();
+    },
+  );
 
   it('aborts pending requests when unmounted', async () => {
     const fetch = vi.fn((_url: string, _options: RequestInit) => new Promise(() => {}));

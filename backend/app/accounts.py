@@ -20,6 +20,8 @@ class Organization(Base):
     order_number_start: Mapped[int] = mapped_column(Integer, default=1, server_default='1')
     # Calculations plan every delivery this many minutes before its window ends (app.planning).
     safety_margin_minutes: Mapped[int] = mapped_column(Integer, default=15, server_default='15')
+    # Calculations lengthen the router's travel times by this percentage (app.planning).
+    travel_time_extra_percent: Mapped[int] = mapped_column(Integer, default=0, server_default='0')
 
 
 class User(Base):

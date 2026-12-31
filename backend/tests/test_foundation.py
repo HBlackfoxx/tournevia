@@ -26,7 +26,8 @@ def test_liveness_and_public_configuration_do_not_require_database(client, setti
     assert client.get('/api/v1/health').json() == {'status': 'ok'}
     assert client.get('/api/v1/configuration').json() == {
         'mode': 'local_demo', 'data_kind': 'SYNTHETIC', 'map_style_url': settings.map_style_url, 'company_name':'Sample workspace',
-        'address_lookup': None, 'address_lookup_source': None, 'examples': False, 'safety_margin_minutes': 15}
+        'address_lookup': None, 'address_lookup_source': None, 'examples': False, 'safety_margin_minutes': 15,
+        'travel_time_extra_percent': 0}
 
 
 @pytest.mark.parametrize('origin', ['http://localhost:8000', 'http://planner.example'])
@@ -164,7 +165,7 @@ def test_contract_requires_the_version_and_retry_headers_the_api_enforces(settin
     headers = [(path, p['name'], p['required']) for path, item in create_app(settings).openapi()['paths'].items()
                for operation in item.values() for p in operation.get('parameters', [])
                if p['in'] == 'header' and p['name'] in ('if-match', 'idempotency-key')]
-    assert len(headers) == 14 and all(required for *_, required in headers)
+    assert len(headers) == 15 and all(required for *_, required in headers)
     assert ('/api/v1/depots/{key}', 'if-match', True) in headers
     assert ('/api/v1/orders/{key}/customer', 'if-match', True) in headers
     assert ('/api/v1/plans/{key}/edits', 'idempotency-key', True) in headers

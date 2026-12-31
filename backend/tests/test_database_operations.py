@@ -71,7 +71,7 @@ def test_runtime_grants_allow_workflow_but_deny_ddl_and_escalation(restricted):
     runtime = settings.runtime_settings()
     with connect(runtime.database_url) as connection:
         assert connection.execute('SELECT rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=current_user').fetchone() == (False,)*5
-        assert connection.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0017_safety_margin'
+        assert connection.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0018_travel_times'
     forbidden = ['CREATE TABLE public.forbidden (id int)', 'CREATE TEMP TABLE forbidden (id int)',
                  'CREATE SCHEMA forbidden', 'ALTER TABLE plans ADD COLUMN forbidden int', 'DROP TABLE login_throttles',
                  'TRUNCATE orders', 'DELETE FROM orders', "UPDATE alembic_version SET version_num='unsafe'",
@@ -108,6 +108,8 @@ def test_runtime_grants_allow_workflow_but_deny_ddl_and_escalation(restricted):
         # ... and its safety margin for calculations.
         assert client.put('/api/v1/workspace/safety-margin',json={'minutes':25},headers={**write,'X-CSRF-Token':response.json()['csrf_token']}).status_code==200
         assert client.get('/api/v1/configuration').json()['safety_margin_minutes']==25
+        assert client.put('/api/v1/workspace/travel-time',json={'percent':10},headers={**write,'X-CSRF-Token':response.json()['csrf_token']}).status_code==200
+        assert client.get('/api/v1/configuration').json()['travel_time_extra_percent']==10
         assert client.delete('/api/v1/session',headers={**write,'X-CSRF-Token':response.json()['csrf_token']}).status_code==200
 
 
@@ -134,7 +136,7 @@ def test_setup_migrates_empty_schema_as_non_superuser(restricted):
         connection.execute('CREATE SCHEMA public')
     setup(settings)
     with connect(settings.runtime_settings().database_url) as connection:
-        assert connection.execute('SELECT version_num FROM alembic_version').fetchone()[0] == '0017_safety_margin'
+        assert connection.execute('SELECT version_num FROM alembic_version').fetchone()[0] == '0018_travel_times'
         assert connection.execute('SELECT count(*) FROM depots').fetchone()[0] == 1
         owners = connection.execute("SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname='public'").fetchall()
         assert owners == [(settings.migration_db_user,)]

@@ -173,6 +173,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspace/travel-time": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Travel Time
+         * @description Set what new calculations add to every travel time. Saved plans keep the times they were
+         *     calculated with.
+         */
+        put: operations["setTravelTime"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspace/numbering": {
         parameters: {
             query?: never;
@@ -696,6 +717,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/plans/{key}/restore-previous": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore
+         * @description Put back the routes the last manual change replaced, as a Draft. Calling it again undoes it.
+         */
+        post: operations["restorePreviousPlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/plans/{key}/export.csv": {
         parameters: {
             query?: never;
@@ -1065,6 +1106,11 @@ export interface components {
              * @default 15
              */
             safety_margin_minutes: number;
+            /**
+             * Travel Time Extra Percent
+             * @default 0
+             */
+            travel_time_extra_percent: number;
         };
         /**
          * CustomerInput
@@ -1441,6 +1487,25 @@ export interface components {
             plan_id: string | null;
             error: components["schemas"]["JobError"] | null;
         } & (unknown & unknown & unknown & unknown);
+        /**
+         * LeftOut
+         * @description Active deliveries of the plan's day that are neither in it nor on a route of another Ready plan that
+         *     shares no vehicle or delivery with it (one that does returns to Draft when this plan is marked ready).
+         */
+        LeftOut: {
+            /** Count */
+            count: number;
+            /**
+             * Without Reviewed Point
+             * @description How many of them have no point, or one nobody reviewed yet.
+             */
+            without_reviewed_point: number;
+            /**
+             * Deliveries
+             * @description The numbers of the first ones.
+             */
+            deliveries: string[];
+        };
         /** Leg */
         Leg: {
             /** From Order Id */
@@ -1885,6 +1950,17 @@ export interface components {
             edit_error: components["schemas"]["JobError"] | null;
             /** Sources Current */
             sources_current: boolean;
+            /**
+             * Changed Sources
+             * @description What changed: fleet numbers, delivery numbers and depot codes, the first ones.
+             */
+            changed_sources: string[];
+            left_out: components["schemas"]["LeftOut"];
+            /**
+             * Has Previous Result
+             * @description Whether the routes before the last manual change can be put back.
+             */
+            has_previous_result: boolean;
         };
         /** PlanningInput */
         PlanningInput: {
@@ -1928,6 +2004,11 @@ export interface components {
              * @default 0
              */
             safety_margin_seconds: number;
+            /**
+             * Travel Time Extra Percent
+             * @default 0
+             */
+            travel_time_extra_percent: number;
         };
         /** Preferences */
         Preferences: {
@@ -1962,6 +2043,8 @@ export interface components {
             customer_match?: ("CODE" | "ADDRESS") | null;
             /** Warnings */
             warnings?: components["schemas"]["RowWarning"][];
+            /** Version */
+            version?: number | null;
         };
         /** Rates */
         Rates: {
@@ -2123,7 +2206,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "NO_LOCATION" | "ADDRESS_NOT_FOUND" | "ADDRESS_VAGUE" | "ADDRESS_UNCERTAIN" | "COORDINATES_SWAPPED" | "FAR_FROM_DEPOT" | "SAME_ADDRESS_ELSEWHERE" | "PAST_DATE" | "CUSTOMER_POINT_DIFFERS";
+            code: "NO_LOCATION" | "ADDRESS_NOT_FOUND" | "ADDRESS_VAGUE" | "ADDRESS_UNCERTAIN" | "COORDINATES_SWAPPED" | "FAR_FROM_DEPOT" | "SAME_ADDRESS_ELSEWHERE" | "PAST_DATE" | "CUSTOMER_POINT_DIFFERS" | "CUSTOMER_ADDRESS_DIFFERS" | "REVIEW_AGAIN" | "ALREADY_SAVED";
             /** Message */
             message: string;
             /** Template */
@@ -2315,6 +2398,14 @@ export interface components {
             running_jobs: number;
             /** Oldest Queued Seconds */
             oldest_queued_seconds: number | null;
+        };
+        /** TravelTimeSetting */
+        TravelTimeSetting: {
+            /**
+             * Percent
+             * @description Added to the routing service's travel times, which know no traffic. Schedules, driving times and costs per hour all include it.
+             */
+            percent: number;
         };
         /** Truck */
         Truck: {
@@ -3599,6 +3690,120 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SafetyMarginSetting"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+        };
+    };
+    setTravelTime: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TravelTimeSetting"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TravelTimeSetting"];
                 };
             };
             /** @description Bad Request */
@@ -6216,8 +6421,10 @@ export interface operations {
         parameters: {
             query?: {
                 dry_run?: boolean;
-                /** @description Let a row for an existing identifier change that record; shown as UPDATE with its changed fields. A delivery row without coordinates keeps the saved point. */
+                /** @description Let a row for an existing identifier change that record; shown as UPDATE with its changed fields. A delivery row without coordinates keeps the saved point, which needs a new review when the row changes the address or the customer. */
                 update_existing?: boolean;
+                /** @description With dry_run=false, the `version` of every row of the preview in order, 0 for a new record, separated by commas: the import is refused with 412 IMPORT_CHANGED when a record was changed, added or deleted since. Omit it to import without that check. */
+                versions?: string | null;
             };
             header?: never;
             path: {
@@ -7365,6 +7572,103 @@ export interface operations {
                 "application/json": components["schemas"]["FinalizeRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanRecord"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"] | components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProblem"];
+                };
+            };
+        };
+    };
+    restorePreviousPlan: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The current version, quoted, for example "3". Missing: 428 VERSION_REQUIRED. */
+                "if-match": string;
+            };
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

@@ -127,7 +127,11 @@ def check_company(origin, context, login):
         restored = finished(client,edit(empty,routes,[removed]))
         restored_ready = checked(finalize(restored,True))
         row = orders[0]
-        checked(client.put('/api/v1/orders/'+row['id'],json=row['data'],headers={**headers,'If-Match':f'"{row["version"]}"'}))
+        # Saved again unchanged, the delivery is still what the plan used; a real change is not.
+        again = checked(client.put('/api/v1/orders/'+row['id'],json=row['data'],headers={**headers,'If-Match':f'"{row["version"]}"'}))
+        assert again['version'] == row['version']+1 and export(restored_ready).status_code == 200
+        checked(client.put('/api/v1/orders/'+row['id'],json={**row['data'],'instructions':'Ring at gate B'},
+            headers={**headers,'If-Match':f'"{again["version"]}"'}))
         assert checked(export(restored_ready),412)['code'] == 'SOURCE_CHANGED'
         assert checked(finalize(restored_ready,True),412)['code'] == 'SOURCE_CHANGED'
         print('PASS: named company setup, source review, real worker, READY and CSV; partial acceptance, invalid/empty edits, source/version guards and formula-safe export.',flush=True)

@@ -12,9 +12,9 @@ from sqlalchemy.orm import Session, load_only
 from app.auth import current_session, who
 from app.config import Settings
 from app.data_api import SourceProblem, expected_version
-from app.edits import EditRequest, FinalizeRequest, RouteSheets, cancel_job, export_csv, finalize, route_sheets, source_change, submit_edit
-from app.jobs import WORKER_LOCK_KEY, Job, JobRecord, OptimizationRequest, Plan, PlanListItem, PlanRecord, PlanSummary, job_record, now, plan_record, submit
-from app.planning import Model, PlanningInput
+from app.edits import EditRequest, FinalizeRequest, RouteSheets, cancel_job, export_csv, finalize, plan_record, restore_previous, route_sheets, submit_edit
+from app.jobs import WORKER_LOCK_KEY, Job, JobRecord, OptimizationRequest, Plan, PlanListItem, PlanRecord, PlanSummary, job_record, now, submit
+from app.planning import Model
 from app.records import DataError, find_row
 
 
@@ -125,8 +125,7 @@ def jobs_router(settings:Settings):
     def plan(key:UUID,request:Request,response:Response):
         owner=who(request).organization_id
         with Session(request.app.state.engine) as session:
-            row=find_row(session,owner,Plan,key)
-            result=plan_record(row,sources_current=source_change(session,owner,PlanningInput.model_validate(row.input_data)) is None)
+            result=plan_record(session,find_row(session,owner,Plan,key))
         response.headers['ETag']=f'"{result.version}"'
         return result
 
@@ -143,6 +142,14 @@ def jobs_router(settings:Settings):
     def ready(key:UUID,data:FinalizeRequest,request:Request,response:Response,if_match:Annotated[str|None,Header()]=None):
         with Session(request.app.state.engine) as session,session.begin():
             result=finalize(session,who(request).organization_id,key,expected_version(if_match),data)
+        response.headers['ETag']=f'"{result.version}"'
+        return result
+
+    @api.post('/plans/{key}/restore-previous',response_model=PlanRecord,operation_id='restorePreviousPlan')
+    def restore(key:UUID,request:Request,response:Response,if_match:Annotated[str|None,Header()]=None):
+        """Put back the routes the last manual change replaced, as a Draft. Calling it again undoes it."""
+        with Session(request.app.state.engine) as session,session.begin():
+            result=restore_previous(session,who(request).organization_id,key,expected_version(if_match))
         response.headers['ETag']=f'"{result.version}"'
         return result
 

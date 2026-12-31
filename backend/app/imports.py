@@ -15,7 +15,7 @@ from app.fleet import read_depots
 from app.geocoding import AddressCandidate, Locator
 from app.numbering import NumberingSettings, next_identifier
 from app.planning import DAYS, DIMENSIONS, CustomerInput, Model, OrderInput, VehicleSource
-from app.records import Customer, DataError, Order, Vehicle, identifier, lock_owner, write_record
+from app.records import Customer, DataError, Order, Vehicle, address_key, identifier, lock_owner, same_address, write_record
 from app.messages import plain
 
 Kind = Literal['vehicles', 'orders']
@@ -69,7 +69,8 @@ def column(loc: tuple) -> str:
 class RowWarning(Model):
     """Something in a row to check; unlike an error it does not stop the import."""
     code: Literal['NO_LOCATION', 'ADDRESS_NOT_FOUND', 'ADDRESS_VAGUE', 'ADDRESS_UNCERTAIN', 'COORDINATES_SWAPPED',
-                  'FAR_FROM_DEPOT', 'SAME_ADDRESS_ELSEWHERE', 'PAST_DATE', 'CUSTOMER_POINT_DIFFERS']
+                  'FAR_FROM_DEPOT', 'SAME_ADDRESS_ELSEWHERE', 'PAST_DATE', 'CUSTOMER_POINT_DIFFERS', 'CUSTOMER_ADDRESS_DIFFERS',
+                  'REVIEW_AGAIN', 'ALREADY_SAVED']
     message: str
     template: str | None = None
     values: list[str] = Field(default_factory=list)
@@ -92,6 +93,9 @@ class PreviewRow(Model):
     # How the row's customer was found: its `customer` cell, or the same address as a saved customer.
     customer_match: Literal['CODE', 'ADDRESS'] | None = None
     warnings: list[RowWarning] = Field(default_factory=list)
+    # The version of the saved record this row was compared with; null for a new record. For a row that received
+    # a number, the versions of the saved deliveries it seems to repeat, added up, so that one saved since is noticed.
+    version: int | None = None
 
 
 class ImportResult(Model):
@@ -222,6 +226,27 @@ def parse_row(kind: Kind, row: dict):
         'instructions': row['instructions'], **optional, **codes})
 
 
+def same_place(a, b) -> bool:
+    return (a.latitude, a.longitude) == (b.latitude, b.longitude)
+
+
+def readdressed(prior: OrderInput, model: OrderInput) -> bool:
+    return not same_address(prior.address, model.address)
+
+
+def another_customer(prior: OrderInput, model: OrderInput) -> bool:
+    return bool(prior.customer and model.customer and prior.customer != model.customer)
+
+
+def review_again(prior: OrderInput, model: OrderInput, found: bool) -> RowWarning:
+    """The delivery's address or customer changed and nobody has reviewed a point for the new one."""
+    if found:
+        return RowWarning(code='REVIEW_AGAIN', message='The address changed, so the point was placed from the new address. Review it after the import.')
+    if readdressed(prior, model):
+        return RowWarning(code='REVIEW_AGAIN', message='The address changed but the point did not. Review the point again after the import.')
+    return RowWarning(code='REVIEW_AGAIN', message='The customer changed but the point did not. Review the point again after the import.')
+
+
 def changed_fields(prior: dict, value: dict) -> list[str]:
     """The fields of a record that differ, a point compared by its place and not its review."""
     def comparable(name, item):
@@ -231,10 +256,12 @@ def changed_fields(prior: dict, value: dict) -> list[str]:
 
 def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_run: bool,
                locate: Locator | None = None, numbering: NumberingSettings | None = None,
-               today: date | None = None, update_existing: bool = False) -> ImportResult:
+               today: date | None = None, update_existing: bool = False, versions: list[int] | None = None) -> ImportResult:
     """Preview or commit one CSV. With `numbering`, delivery rows without an identifier receive the
     company's next numbers; deliveries carry where their point comes from and what to check. With
-    `update_existing`, a row for an existing record changes it instead of being refused.
+    `update_existing`, a row for an existing record changes it instead of being refused. `versions` are the
+    record versions the preview showed, one per row and 0 for a new record: when a record was changed, added
+    or deleted since, nothing is imported.
 
     With `locate`, the session must not be inside `Session.begin()`: the read transaction ends before
     addresses are looked up, and the caller commits the session afterwards."""
@@ -320,6 +347,10 @@ def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_ru
     # Before any database work: the lookup holds neither a connection nor the owner lock.
     matches, weak, looked_up, matched = {}, {}, set(), {}
     from_file = {number for number, model in parsed if kind == 'orders' and model.location is not None}
+    saved_orders = {} if kind != 'orders' else {row.identifier: OrderInput.model_validate(row.data) for row in session.scalars(
+        select(Order).where(Order.organization_id == owner, Order.identifier.in_([m.external_id for _, m in parsed
+                                                                        if m.customer and not m.external_id.startswith(AUTO)])))}
+    left = []  # Saved deliveries whose address leaves that of the customer they still name.
     # A saved customer's entrance, review included, before any address lookup.
     for index, (number, model) in enumerate(parsed):
         if kind != 'orders' or model.location is not None:
@@ -327,6 +358,11 @@ def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_ru
         code, how = model.customer, 'CODE'
         if code is None and (code := by_address.get(normal(model.address))):
             how = 'ADDRESS'
+        old = saved_orders.get(model.external_id)
+        if (how == 'CODE' and old and old.customer == code and readdressed(old, model)
+                and not same_address(model.address, customers[code].address)):
+            left.append(index)  # Its new address is not this customer's: look it up.
+            continue
         if code and customers[code].location is not None:
             parsed[index] = (number, model.model_copy(update={'customer': code, 'location': customers[code].location}))
             matched[number] = how
@@ -348,6 +384,12 @@ def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_ru
                 if not locate.stopped:
                     looked_up.add(number)
         result.address_lookup = locate.stopped
+    for index in left:
+        # Nothing was found and it has no point of its own: the customer's entrance is a guess to review.
+        number, model = parsed[index]
+        if model.location is None and saved_orders[model.external_id].location is None and (entrance := customers[model.customer].location):
+            parsed[index] = (number, model.model_copy(update={'location': entrance.model_copy(update={'reviewed': False})}))
+            matched[number] = 'CODE'
     # Serialize against all other source mutations; recheck even after a successful preview.
     lock_owner(session, owner)
     # Numbers are given under the company lock, after the identifiers the file names itself.
@@ -366,7 +408,17 @@ def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_ru
     table = Vehicle if kind == 'vehicles' else Order
     keys = [identifier(model) for _, model in parsed]
     existing = {r.identifier: r for r in session.scalars(select(table).where(table.organization_id == owner, table.identifier.in_(keys)))}
-    kept = set()
+    kept, doubtful = set(), {}
+    # A row that received a number is new by definition, so the same file imported twice would double the
+    # day: find the deliveries already saved with the same day, address and window.
+    alike = lambda order: (order.service_date, address_key(order.address), order.time_window.start, order.time_window.end)
+    already = {}
+    if numbered:
+        days = {model.service_date for number, model in parsed if number in numbered}
+        for row in session.scalars(select(Order).where(Order.organization_id == owner, Order.service_date.in_(days),
+                                                       Order.example.is_(False)).order_by(Order.identifier)):
+            already.setdefault(alike(OrderInput.model_validate(row.data)), []).append((row.identifier, row.version))
+    repeats = {}  # The saved deliveries each such row seems to repeat.
     for number, model in parsed:
         old = existing.get(identifier(model))
         changes = []
@@ -384,19 +436,30 @@ def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_ru
                     **({} if 'priority' in extra else {'priority': prior.priority}),
                     **({} if 'customer' in extra or number in matched else {'customer': prior.customer}),
                     **({} if 'ships_from' in extra else {'ships_from': prior.ships_from})})
-                if number not in from_file and prior.location is not None:
-                    # A row without coordinates keeps the delivery's saved point and its review; a lookup or
-                    # an address match does not move it.
-                    update = {'location': prior.location}
-                    if matched.get(number) == 'ADDRESS':
-                        update['customer'] = prior.customer
-                    model = model.model_copy(update=update)
-                    for found in (matches, weak, matched):
-                        found.pop(number, None)
-                    kept.add(number)
-                elif number in from_file and prior.location is not None and                         (model.location.latitude, model.location.longitude) == (prior.location.latitude, prior.location.longitude):
-                    # The same point again keeps its review.
-                    model = model.model_copy(update={'location': prior.location})
+                given = model.location if number in from_file else None
+                if prior.location is not None and (given is None or same_place(given, prior.location)):
+                    # The file brings no other point. The delivery keeps its saved one, and its review while
+                    # the address and customer are the same; a lookup or an address match does not move it.
+                    if matched.get(number) == 'ADDRESS' and not readdressed(prior, model):
+                        model = model.model_copy(update={'customer': prior.customer})
+                    doubt = readdressed(prior, model) or another_customer(prior, model)
+                    if doubt and number in matched and (model.customer != prior.customer or
+                                                        same_address(model.address, customers[model.customer].address)):
+                        # It takes the entrance of the customer it now names, or whose address it now has.
+                        if prior.location.reviewed and not customers[model.customer].location.reviewed:
+                            doubtful[number] = RowWarning(code='REVIEW_AGAIN', message=(
+                                'The point is now the entrance of the customer, which nobody has reviewed. Review it after the import.'))
+                    elif number in matches and readdressed(prior, model):
+                        doubtful[number] = review_again(prior, model, found=True)
+                    else:
+                        point = prior.location.model_copy(update={'reviewed': False}) if doubt else prior.location
+                        model = model.model_copy(update={'location': point})
+                        if doubt:
+                            doubtful[number] = review_again(prior, model, found=False)
+                        if given is None:
+                            kept.add(number)
+                            for found in (matches, weak, matched):
+                                found.pop(number, None)
             changes = changed_fields(prior.model_dump(mode='json'), model.model_dump(mode='json'))
             if changes and not update_existing:
                 result.errors.append(RowError(row=number, field='identifier', message='Existing identifier has different values; use a version-checked edit.'))
@@ -407,13 +470,26 @@ def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_ru
             result.errors.append(RowError(row=number, field='customer', message='No saved customer has this code.'))
             continue
         preview = PreviewRow(row=number, action='UPDATE' if changes else 'UNCHANGED' if old else 'INSERT', data=model,
-                             changes=changes, address_match=matches.get(number), numbered=number in numbered)
+                             changes=changes, address_match=matches.get(number), numbered=number in numbered,
+                             version=old.version if old else None)
         if kind == 'orders':
             preview.location_source = ('FILE' if number in from_file else 'SAVED' if number in kept
                                        else 'CUSTOMER' if number in matched else 'ADDRESS' if number in matches else 'NONE')
             preview.customer_match = matched.get(number) or ('CODE' if model.customer else None)
             preview.warnings = location_warnings(model, preview.location_source, weak.get(number),
                                                  number in looked_up, depots, today)
+            if number in doubtful:
+                preview.warnings.append(doubtful[number])
+            if number in numbered and (repeated := already.get(alike(model))):
+                repeats[number] = [name for name, _ in repeated]
+                twin, preview.version = repeats[number][0], sum(version for _, version in repeated)
+                preview.warnings.append(RowWarning(
+                    code='ALREADY_SAVED', message=f'Delivery {twin} already has this date, address and time window: this row may be saved already.',
+                    template='Delivery {0} already has this date, address and time window: this row may be saved already.', values=[twin]))
+            if preview.location_source == 'CUSTOMER' and preview.customer_match == 'CODE' and                     not same_address(model.address, customers[model.customer].address):
+                preview.warnings.append(RowWarning(
+                    code='CUSTOMER_ADDRESS_DIFFERS', message=f'This address is not the one saved for customer {model.customer}, whose entrance is used.',
+                    template='This address is not the one saved for customer {0}, whose entrance is used.', values=[model.customer]))
             entrance = customers[model.customer].location if model.customer else None
             if number in from_file and entrance is not None and kilometres(model.location, entrance) > SAME_POINT_KM / 6:
                 metres = round(kilometres(model.location, entrance) * 1000)
@@ -430,6 +506,11 @@ def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_ru
         result.rows.append(preview)
     if result.errors:
         return result
+    if versions is not None and not dry_run and versions != [row.version or 0 for row in result.rows]:
+        since = [name for row, seen in zip(result.rows, versions) if (row.version or 0) != seen
+                 for name in repeats.get(row.row, [identifier(row.data)])]
+        raise DataError(412, 'IMPORT_CHANGED', 'Records in this file changed after the preview, so nothing was imported. '
+                        'Preview the file again.', since[:10])
     result.inserted = sum(row.action == 'INSERT' for row in result.rows)
     result.updated = sum(row.action == 'UPDATE' for row in result.rows)
     result.unchanged = len(result.rows)-result.inserted-result.updated
