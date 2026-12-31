@@ -181,4 +181,11 @@ The same applies to the France extract under `extracts` in `engines.json`.
 4. Tag that commit `vX.Y.Z` and push the tag. The [release workflow](../../.github/workflows/release.yml)
    repeats step 3 on GitHub, publishes the image and opens the GitHub release; started by hand on a
    branch, it rehearses everything except publishing.
-5. Update the website's release notes and, when there are migrations, its upgrade page.
+5. Bring the website to the same version. **The release is not finished before this step**: its guides give
+   the install and upgrade commands people copy. In the website's checkout:
+   - `npm run docs:diff -- --app PATH_TO_THIS_REPOSITORY --to vX.Y.Z` lists what changed and the pages concerned;
+   - update, in both languages, the install and upgrade commands, the release notes, the upgrade page (new settings,
+     files and migrations), the API page, the limits, and every page that describes a changed screen or message;
+   - `npm run docs:baseline -- --app PATH_TO_THIS_REPOSITORY --to vX.Y.Z --version X.Y.Z --reviewed` then copies the
+     contract and moves the version the site names;
+   - run the site's checks and build, and publish it.

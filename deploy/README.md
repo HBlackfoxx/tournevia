@@ -144,6 +144,12 @@ below still applies.
 
 ### Behind an existing HTTPS proxy
 
+On a server where nothing uses ports 80 and 443, the website's guide
+[Install on an empty server](https://tournevia.com/en/docs/developer/empty-server/)
+first starts a small Traefik proxy that obtains the certificate, then follows this
+section. It was run on 31 December 2026 with 0.9.0 and a test certificate authority, not
+on a rented server.
+
 When ports 80 and 443 already belong to a reverse proxy that obtains certificates,
 such as the Traefik of Coolify or Dokploy, give the launcher that proxy's Docker
 network instead of a certificate directory (`docker network ls` lists it; Coolify's is
@@ -229,7 +235,7 @@ and run `scripts/database_backup.py` and `start_server.py --upgrade-image` with
 ### Local workspace and manual configuration
 
 For a separate local workspace with generated secrets, build the runtime image and
-run `python scripts/start_local.py` as described in the [root README](../README.md#start-a-local-workspace).
+run `python scripts/start_local.py` as described in the [root README](../README.md#try-it-on-your-computer).
 The helper keeps configuration in `deploy/runtime/local-workspace`, publishes only
 the API on loopback port 8007, and resumes the same database on subsequent runs.
 `--directory` selects another persistent workspace; `--image` applies when creating
@@ -326,11 +332,18 @@ docker compose -p PROJECT --env-file DIR/workspace.env -f deploy/docker-compose.
 | Retention and erasure | `run --rm setup python -m app.retention ...`, as in [data retention and erasure](#data-retention-and-erasure) |
 | Recover an administrator account | `run --rm setup python -m app.manage_users reset-password NAME`, in an interactive terminal (it asks for the new password) |
 
-To start the installation again with its current settings, rerun its launcher with
-the same `--directory`. A variable set in your shell overrides `workspace.env`: unset
+To start the installation again with its current settings, rerun its launcher.
+`start_local.py` needs only the same `--directory`; `start_server.py` needs every
+argument of its first start, which `PRIVATE_PATH/workspace.json` records, with the
+image now installed. A variable set in your shell overrides `workspace.env`: unset
 any of its names before running these commands by hand. These forms were checked on a
 local workspace on 12 November 2026 (`ps`, `logs`, `restart api`, `stop`, and the
 retention dry runs).
+
+The website's [maintenance page](https://tournevia.com/en/docs/developer/maintenance/)
+gives complete commands for a lost administrator password, a new or replaced server,
+new road data, freeing disk space and uninstalling. Its last section lists what was run
+on 31 December 2026 with 0.9.0, on Ubuntu 24.04 with Docker Desktop.
 
 ## Database roles, upgrades and recovery
 

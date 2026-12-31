@@ -64,6 +64,9 @@ nothing in the planning model is held back for a paid edition.
 - **One company per installation, delivery-only days.** No pickups, no scheduled
   driver breaks, no overnight shifts, no live traffic, no tolls in the cost, no
   re-planning during the day, no driver app.
+- **One load per vehicle and per day, one time window per delivery.** A route ends at a
+  depot or place; a truck does not come back to reload. Public holidays are unknown: give
+  vehicles a day off.
 - **Bounded size.** One calculation takes up to 25 vehicles, 250 deliveries and 3
   distinct truck profiles, within 200 km by default.
 - **A planning estimate, not a legal check.** Verify current road access and driver
@@ -142,12 +145,13 @@ an existing Docker reverse proxy:
 - [Backups, upgrades and recovery](deploy/README.md#database-roles-upgrades-and-recovery)
 
 The website's [installation guide](https://tournevia.com/en/docs/developer/installation/)
-covers both the local and the server installation.
+covers both the local and the server installation; on a server with nothing on ports 80
+and 443, follow [Install on an empty server](https://tournevia.com/en/docs/developer/empty-server/).
 
 ## Your data
 
-Routing, optimization and storage run on your host. Two things can leave it, and both
-are yours to change:
+Routing, optimization and storage run on your host. Three things can send
+data elsewhere:
 
 - **Basemap tiles.** The browser loads the background map from the provider in
   `MAP_STYLE_URL` (OpenFreeMap Liberty by default). That provider sees each viewer's
@@ -156,6 +160,9 @@ are yours to change:
   address service; typed addresses, with the depot's position as a hint, are then sent
   to it. You can run your own geocoder instead, or leave lookup off and place points
   on the map.
+- **Google Maps and Waze links on route sheets.** Opening one gives that service the
+  position of the stop, or of the place where the route ends. Nothing is sent before
+  someone opens the link.
 
 Tournevia has no analytics and reports nothing to the project.
 
