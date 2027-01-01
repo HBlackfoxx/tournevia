@@ -4527,11 +4527,14 @@ h6 {
     flex-wrap: wrap;
   }
 }
-@media (max-width: 520px) {
-  /* Every other hour on the shared day axis, so the labels never collide. */
+@media (max-width: 520px), (min-width: 851px) and (max-width: 1000px) {
+  /* Every other hour on the shared day axis where the route list is narrow: on a phone, and
+     beside the map in a small window. */
   .day-axis span:nth-child(even) {
     display: none;
   }
+}
+@media (max-width: 520px) {
   /* Search, filter and page selection each take a full row; the page never scrolls sideways. */
   .source-toolbar > label:first-child,
   .source-toolbar > label:nth-child(2) {

@@ -224,8 +224,12 @@ passes its threshold) removes unused images it did not create, clears the build
 cache, and also removes unused volumes and networks when its server settings enable
 that. Running Tournevia containers keep their images and volumes, but the
 solver build image and the previous application image recorded for backout are
-deleted. Before an upgrade, `docker save -o PRIVATE_PATH/backups/IMAGE.tar IMAGE`
-the current image. If Coolify deletes unused volumes, stop Tournevia with
+deleted. Before an upgrade, make sure you can get the current image back. A published
+image can be pulled again under its version. Save an image built on this machine with
+`docker save -o PRIVATE_PATH/previous-image.tar IMAGE`, and check that the file holds tens
+of megabytes: on Docker Desktop 4.48, saving a pulled published image wrote an 11 KB file,
+with no error, from which the image could not be started.
+If Coolify deletes unused volumes, stop Tournevia with
 `docker compose ... stop`, never `down`, which removes the containers and leaves the
 database volume unused. Keep backups off the server as well.
 
@@ -1078,6 +1082,8 @@ too, because the delivery may have been this customer's.
 `erase-user` replaces an account's sign-in name and display name, disables it and ends
 its sessions; it refuses to erase the last active administrator. Backups keep earlier
 copies until they are pruned, so set the backup retention within the agreed period.
+`prune` leaves the `before-upgrade-*.dump` archives of the launcher and any archive you
+named yourself: delete those by hand within that period.
 
 ## Manual route review and dispatch gates
 

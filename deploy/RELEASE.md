@@ -203,7 +203,10 @@ with `--directory PRIVATE_PATH --upgrade-image NEW_IMAGE`: it backs up the works
 stops its API/worker, records the new and previous image in both files and starts setup
 first. The backup command of a version only accepts that version's schema, so the new
 folder refuses to back up a database it has not migrated yet. Afterwards rerun the
-launcher from the new version's folder, and take every later backup from there.
+launcher from the new version's folder with the same `--directory`; a server installation
+repeats every argument of its first start, with the new image. If the router runs inside
+the installation, first copy `deploy/runtime/region` into the new folder. Take every later
+backup from there.
 Otherwise follow
 [database roles, upgrades and recovery](README.md#database-roles-upgrades-and-recovery).
 If an upgrade fails, preserve that database for diagnosis. Do not assume schema
@@ -232,8 +235,11 @@ Run these steps with the scripts of the **previous** version, from its folder:
    python scripts/start_local.py --directory PRIVATE_PATH --cutover-to vrp_restore_...
    ```
 
-   Ignore the command it prints to switch back: the previous version refuses the upgraded
-   database. To return to it later, upgrade again.
+   Ignore the command it prints to switch back, because the previous version refuses the
+   upgraded database, but note the database name in it. That database holds the work saved
+   since the upgrade: do not delete it while you may want that work. To return to it, upgrade
+   again, which migrates only the copy, then run the new version's launcher with
+   `--cutover-to` and that name. Work entered in the copy meanwhile stays in the copy.
 4. Sign in, open a saved plan and run a calculation before you let users back in.
 
 For an installation started by hand with Compose from a source folder, stop the API and
@@ -244,9 +250,11 @@ before the upgrade and switch to it, with every `--overlay` the installation run
 docker compose --env-file .env -f deploy/docker-compose.example.yml stop api worker
 git checkout vPREVIOUS
 docker compose --env-file .env -f deploy/docker-compose.example.yml build
-python scripts/database_backup.py restore backups/before-upgrade.dump
+python scripts/database_backup.py restore backups/ARCHIVE.dump
 python scripts/database_backup.py cutover vrp_restore_...
 ```
+
+`ARCHIVE.dump` is the file the backup command named before the upgrade.
 
 On 1 January 2027, both ways were run between 0.9.0 and 0.10.0 with fictional data: a local
 installation, a server installation behind a proxy on a test computer, and one started by
