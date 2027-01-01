@@ -163,8 +163,8 @@ def reroute(inputs:PlanningInput,edit:EditRequest,engine:Valhalla,*,deadline:Dea
     # an optimizer matrix adds no evidence to a manual assignment. Invalid
     # schedules still return fixable drafts with independent validation issues.
     require_routable_assignments(inputs,engine,[(r.vehicle_id,r.order_ids) for r in edit.routes],deadline)
-    # No proposed departure: route construction arrives as the first stop opens, so
-    # edits add no avoidable waiting before it, still within the final legs' bounds.
+    # No proposed departure: route construction starts with the vehicle's hours and
+    # leaves later only to absorb waiting, still within the final legs' bounds.
     decoded=[(r.vehicle_id,None,r.order_ids) for r in edit.routes]
     return build_routes(inputs,engine,decoded,edit.unassigned_order_ids,points,profiles,None,deadline,on_stage,manual=True)
 

@@ -4155,12 +4155,6 @@ button.badge {
   transform: translateX(-50%);
   white-space: nowrap;
 }
-.day-axis span:first-child {
-  transform: none;
-}
-.day-axis span:last-child {
-  transform: translateX(-100%);
-}
 .day-strip {
   position: relative;
   height: 12px;

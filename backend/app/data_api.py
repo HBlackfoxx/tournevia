@@ -451,7 +451,8 @@ def router(settings: Settings) -> APIRouter:
                           versions: Annotated[str | None, Query(max_length=3000, pattern='^[0-9]{1,9}(,[0-9]{1,9})*$', description=(
                               'With dry_run=false, the `version` of every row of the preview in order, 0 for a new record, '
                               'separated by commas: the import is refused with 412 IMPORT_CHANGED when a record was changed, '
-                              'added or deleted since. Omit it to import without that check.'))] = None):
+                              'added or deleted since. Row errors, answered with 422, come first. Omit it to import without '
+                              'that check.'))] = None):
         content = await uploaded(request)
         # Run database work and address lookups in a worker thread; streaming stays on the event loop.
         from starlette.concurrency import run_in_threadpool

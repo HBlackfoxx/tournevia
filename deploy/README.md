@@ -381,7 +381,7 @@ or schema issue before retrying. Never downgrade or reset the volume as a routin
 ```powershell
 .venv\Scripts\python scripts/database_backup.py backup
 docker compose --env-file .env -f deploy/docker-compose.example.yml stop api worker
-# Move the source to the new version here, for example: git checkout vX.Y.Z
+# Move the source to the new version here, for example: git fetch --tags; git checkout vX.Y.Z
 docker compose --env-file .env -f deploy/docker-compose.example.yml up --build -d
 ```
 
@@ -1065,14 +1065,16 @@ deactivates it and deletes the plans and calculations that copied it, found by t
 delivery itself or by its number; it refuses
 while a waiting or running calculation, or an edit of a plan, includes the delivery. A
 delivery already deleted in the application is found by its identifier in the plans and
-calculations that copied it, and those are deleted. `erase-customer` replaces a saved
+calculations that copied it, and those are deleted. If its number was given again, the
+command also erases the delivery that has the number now: give that one another number
+first. `erase-customer` replaces a saved
 customer's name and address with `[erased]`, clears its instructions and entrance,
 deactivates it, and erases every delivery that names it as `erase-order` does. It also
 deletes the plans and calculations with a copy of a delivery to that customer code, even
 if the delivery was deleted since or now names another customer, and works when only such
-copies remain. A plan stays when its delivery with the same number names another customer
-code. When that delivery names no customer, the plan is deleted too, because the delivery
-may have been this customer's.
+copies remain. A plan whose only match is another delivery that had the same number stays when
+that delivery names another customer code. When it names no customer, the plan is deleted
+too, because the delivery may have been this customer's.
 `erase-user` replaces an account's sign-in name and display name, disables it and ends
 its sessions; it refuses to erase the last active administrator. Backups keep earlier
 copies until they are pruned, so set the backup retention within the agreed period.

@@ -232,4 +232,22 @@ Run these steps with the scripts of the **previous** version, from its folder:
    python scripts/start_local.py --directory PRIVATE_PATH --cutover-to vrp_restore_...
    ```
 
+   Ignore the command it prints to switch back: the previous version refuses the upgraded
+   database. To return to it later, upgrade again.
 4. Sign in, open a saved plan and run a calculation before you let users back in.
+
+For an installation started by hand with Compose from a source folder, stop the API and
+worker, move the source back and build its image again. Then restore the backup taken
+before the upgrade and switch to it, with every `--overlay` the installation runs with:
+
+```sh
+docker compose --env-file .env -f deploy/docker-compose.example.yml stop api worker
+git checkout vPREVIOUS
+docker compose --env-file .env -f deploy/docker-compose.example.yml build
+python scripts/database_backup.py restore backups/before-upgrade.dump
+python scripts/database_backup.py cutover vrp_restore_...
+```
+
+On 1 January 2027, both ways were run between 0.9.0 and 0.10.0 with fictional data: a local
+installation, a server installation behind a proxy on a test computer, and one started by
+hand.

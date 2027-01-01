@@ -277,7 +277,7 @@ it('lists what a row changes in an existing record, and keeps a saved point when
             {
               row: 2,
               action: 'UPDATE',
-              changes: ['service_seconds', 'time_window'],
+              changes: ['service_seconds', 'time_window', 'ships_from'],
               data: { ...fixture.orders[0].data, external_id: 'D001', location: kept },
               location_source: 'SAVED',
               warnings: [],
@@ -301,7 +301,7 @@ it('lists what a row changes in an existing record, and keeps a saved point when
     target: { files: [new File(['csv'], 'changed.csv')] },
   });
   fireEvent.click(screen.getByText('Preview CSV'));
-  expect(await screen.findByText('Service duration · Service window')).toBeVisible();
+  expect(await screen.findByText('Service duration · Service window · Ships from')).toBeVisible();
   expect(urls[0]).toBe('/api/v1/imports/orders?dry_run=true&update_existing=true');
   expect(screen.getByText('Changed', { selector: '.badge' })).toBeInTheDocument();
   expect(screen.getByText('Saved point kept')).toBeInTheDocument();

@@ -223,10 +223,9 @@ def build_routes(inputs,engine,decoded,unassigned,points,profiles,matrices,deadl
         # as far back as the final legs require, within vehicle availability.
         # If even the earliest departure is infeasible, validation still fails.
         if departure is None:
-            # Manual sequence: leave as late as the fixed sequence allows without
-            # lengthening the route, as the solver does when it avoids waiting.
-            # From the earliest schedule, a later departure absorbs waiting until
-            # it would push any stop (or the return) past its closing time.
+            # Manual sequence: start with the vehicle's hours, and later only to
+            # absorb waiting before a window opens, never so late that a stop (or
+            # the return) would pass its closing time.
             earliest = inputs.seconds(vehicle.available_window.start)
             now, waited, slack = earliest, 0, None
             for b, leg in zip(chain[1:], legs):

@@ -46,6 +46,8 @@ lost.
   happen after a reload or an opened link: one day's routes under another day's date.
 - **A link always opens the plan it names**, and asks before it discards unsaved moves on
   another plan of the same day.
+- **Display.** The import preview names a changed depot, start or end in words, and the
+  hours above the routes no longer overlap on a narrow screen.
 - **Erasure finds copies in saved plans** by delivery number and customer code, also for
   a delivery that was deleted or given to another customer.
 
