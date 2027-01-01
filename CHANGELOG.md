@@ -4,26 +4,43 @@ What changed for the people who use, install or build on Tournevia. Before 1.0, 
 minor version may change the API, the file formats or the settings; each entry says
 what an existing installation has to do.
 
-## Unreleased
+## 0.11.0 — 1 January 2027
+
+Less typing between a French spreadsheet and a checked list of deliveries.
 
 - **Imports read dates, times and weights as French spreadsheets write them.** A date
   may be `23/09/2026`, always the day first; a time `08:30` or `8h30`, on the row's
   service date in Paris, without the UTC offset; working hours `7h30-17h`; a number
   `1 200`; and a delivery's weight `120,5`, rounded up to the next kilogram. The preview
   shows the day in words and, beside a rounded weight, what the file says. What could be
-  read two ways is refused. So is a decimal in any other amount, with the unit it
-  expects: `1,2` under `volume_dm3` is usually 1.2 m³, and `3,00` under `height_mm` 3 m.
-  The formats documented until now are read as before.
+  read two ways is refused. So is a decimal in any other amount that has a unit, with the
+  unit it expects: `1,2` under `volume_dm3` is usually 1.2 m³, and `3,00` under
+  `height_mm` 3 m. A count, such as pallets, may be written `4,00`. In a file separated by
+  commas the point is the decimal mark, so `12.000` is 12 kg. The formats documented until
+  now are read as before.
 - **An import names every cell it cannot read at once**, instead of the first one of
   each row, also on a row whose customer code is unknown.
 - **Entrances are checked one after another.** **Check one by one**, above the
   deliveries to review, opens the first; **Confirm and next** confirms the entrance on
   the map in one click and opens the next delivery, and **Skip** leaves it for later.
   After an import for another day, **Review the imported points** opens that day and
-  names the file's other days.
+  names the file's other days with points to review.
 - **The entrance map opens at the point, close enough to read street names**, and keeps
   the zoom you choose, from one delivery to the next and after you move a pin.
-- **API clients.** An import preview row has a new field, `weight_in_file`.
+- **A first start no longer fails on a slow disk.** The database could be reported ready
+  while it was still preparing its files; setup then started too early and failed. Running
+  the launcher again was enough to finish the installation.
+
+### Upgrading from 0.10.0
+
+- **Nothing to prepare.** There is no migration, no new setting and no new file. Change
+  the image as in [upgrade and backout](deploy/RELEASE.md#upgrade-and-backout), which
+  still takes a backup first. Starting from the new folder then recreates the database's
+  container, because its health check changed; the data stays in its volume.
+- **Going back to 0.10.0 needs no restore**: both versions use the same schema. Run the
+  launcher with `--upgrade-image` and the 0.10.0 image, then from the 0.10.0 folder.
+- **API clients.** A row of an import preview has a new field, `weight_in_file`: the weight
+  as the file writes it when the import rounded it up, otherwise empty.
 
 ## 0.10.0 — 1 January 2027
 

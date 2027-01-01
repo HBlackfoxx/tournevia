@@ -74,7 +74,7 @@ nothing in the planning model is held back for a paid edition.
 
 ## Status
 
-Version 0.10.0 is the current release, and it is pre-1.0; the
+Version 0.11.0 is the current release, and it is pre-1.0; the
 [changelog](CHANGELOG.md) says what each version changed. A release is a source
 kit; the release workflow also builds the application image and publishes it to
 GitHub's container registry, named on the release's page (see
