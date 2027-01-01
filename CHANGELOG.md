@@ -4,7 +4,7 @@ What changed for the people who use, install or build on Tournevia. Before 1.0, 
 minor version may change the API, the file formats or the settings; each entry says
 what an existing installation has to do.
 
-## Unreleased
+## 0.10.0 — 1 January 2027
 
 Corrections from a full review of 0.9.0: results that were wrong, went unnoticed or were
 lost.
