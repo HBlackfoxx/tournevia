@@ -52,7 +52,7 @@ def test_csv_rows_import_to_their_json_twins(kind, names):
         expected = MODELS[name].model_validate(example(name)).model_dump(mode='json')
         if kind == 'orders':
             expected['location']['reviewed'] = False  # Imports never carry a coordinate review.
-        assert parse_row(kind, row).model_dump(mode='json') == expected
+        assert parse_row(kind, row)[0].model_dump(mode='json') == expected
 
 
 def test_plan_example_is_a_valid_synthetic_draft_of_the_example_request():

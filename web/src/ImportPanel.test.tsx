@@ -38,7 +38,8 @@ it.each(['orders', 'vehicles'] as const)(
       expect(value('Latitude')).toBe('Unresolved');
       expect(value('Point reviewed')).toBe('No — review after import');
       expect(value('Load — weight (kg)')).toBe(String(fixture.orders[0].data.demand.weight_kg));
-      expect(value('Service window start')).toBe(fixture.orders[0].data.time_window.start);
+      expect(value('Service window start')).toBe('23 Sept 2026, 08:00');
+      expect(value('Service date')).toBe('Wed, 23 Sept 2026');
       expect(value('Instructions')).toBe('Use rear entrance');
     } else {
       expect(value('Gross routing weight (kg)')).toBe(
@@ -256,9 +257,36 @@ it('says where each delivery point comes from and which rows to check, before an
   committed = true;
   fireEvent.click(screen.getByRole('button', { name: 'Import deliveries' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Place the missing points' }));
-  expect(onReview).toHaveBeenCalledWith('missing');
+  expect(onReview).toHaveBeenCalledWith('missing', ['2026-09-23'], ['2026-09-23']);
   fireEvent.click(screen.getByRole('button', { name: 'Review the imported points' }));
-  expect(onReview).toHaveBeenLastCalledWith('review');
+  expect(onReview).toHaveBeenLastCalledWith('review', ['2026-09-23'], ['2026-09-23']);
+});
+
+it('shows the day in words and a rounded weight beside what the file says', async () => {
+  const [first, second] = fixture.orders;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        dry_run: true,
+        committed: false,
+        rows: [
+          { row: 2, action: 'INSERT', data: first.data, weight_in_file: '120,5' },
+          { row: 3, action: 'INSERT', data: second.data, weight_in_file: null },
+        ],
+        errors: [],
+      }),
+    })),
+  );
+  render(<ImportPanel kind="orders" onCommit={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Deliveries CSV file'), {
+    target: { files: [new File(['csv'], 'french.csv')] },
+  });
+  fireEvent.click(screen.getByText('Preview CSV'));
+  expect(await screen.findByText('120,5 in the file')).toBeVisible();
+  expect(screen.getAllByText(/in the file$/)).toHaveLength(1);
+  expect(screen.getAllByText(/23 Sept 2026/, { selector: '.import-day' })).toHaveLength(2);
 });
 
 it('lists what a row changes in an existing record, and keeps a saved point when the row has none', async () => {

@@ -801,6 +801,7 @@ td small {
 .source-toolbar {
   margin: 18px 0 32px;
   gap: 12px;
+  flex-wrap: wrap;
 }
 .source-toolbar > label:nth-child(2) {
   min-width: 100px;
@@ -2426,6 +2427,20 @@ h2 {
 }
 .location-editor .editor-save {
   margin-top: 14px;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: flex-end;
+}
+.location-editor .editor-save > span {
+  margin-right: auto;
+}
+.entrance-round .icon {
+  vertical-align: -3px;
+}
+.source-toolbar .check-entrances,
+.source-toolbar .text-button {
+  flex: none;
+  white-space: nowrap;
 }
 .location-editor .entrance-grid .map-canvas {
   height: calc(100vh - 244px);
@@ -5162,7 +5177,16 @@ td.record-id,
   display: block;
   margin-top: 4px;
 }
-.import-changes {
+.import-day {
+  display: block;
+  white-space: nowrap;
+}
+/* A weight is never cut in the middle of its number. */
+.preview-scroll .import-weight {
+  overflow-wrap: normal;
+}
+.import-changes,
+.import-rounded {
   display: block;
   margin-top: 4px;
   font-size: 12px;

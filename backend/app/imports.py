@@ -3,7 +3,6 @@ import csv
 from datetime import date
 import io
 from math import asin, cos, radians, sin, sqrt
-import re
 from typing import Literal
 from uuid import UUID
 
@@ -11,6 +10,7 @@ from pydantic import Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.cells import CellError, coordinate, load_weight, moment, service_day, whole_number, working_hours, yes_or_no
 from app.fleet import read_depots
 from app.geocoding import AddressCandidate, Locator
 from app.numbering import NumberingSettings, next_identifier
@@ -21,7 +21,7 @@ from app.messages import plain
 Kind = Literal['vehicles', 'orders']
 TRUCK_FIELDS = ['height_mm', 'width_mm', 'length_mm', 'gross_weight_kg', 'axle_load_kg', 'axle_count']
 HEADERS = {
-    # One column per weekday: working hours as 07:30-17:00, or empty for a day off.
+    # One column per weekday: working hours as 07:30-17:00, or empty for a day off (see app.cells for how cells are read).
     'vehicles': ['fleet_number', 'active', *TRUCK_FIELDS, *DIMENSIONS, 'skills', *DAYS,
                  'fixed_minor', 'per_km_minor', 'per_hour_minor'],
     'orders': ['external_id', 'service_date', 'active', 'address', 'latitude', 'longitude',
@@ -87,6 +87,8 @@ class PreviewRow(Model):
     address_match: AddressCandidate | None = None
     # The row had no identifier and received the company's next delivery number.
     numbered: bool = False
+    # Deliveries: the weight as the file writes it, when its decimals were rounded up to the whole kilograms of `data`.
+    weight_in_file: str | None = None
     # Deliveries: where the point comes from. Only a saved customer's reviewed entrance, or the point an
     # existing delivery already has (SAVED), arrives reviewed.
     location_source: Literal['FILE', 'ADDRESS', 'CUSTOMER', 'SAVED', 'NONE'] | None = None
@@ -165,19 +167,12 @@ def location_warnings(model: OrderInput, source: str, weak: AddressCandidate | N
     return found
 
 
-class CellError(ValueError):
-    def __init__(self, field, message):
-        self.field, self.message = field, message
+class CellErrors(ValueError):
+    def __init__(self, errors: list[CellError]):
+        self.errors = errors
 
 
-# Spreadsheet programs write their own words for yes and no: TRUE/FALSE, or VRAI/FAUX in French.
-BOOLEANS = {'true': True, 'false': False, 'vrai': True, 'faux': False}
-
-
-def decimal(cell: str) -> float:
-    """A number with a decimal point, or the decimal comma spreadsheets write in French."""
-    cell = cell.strip()
-    return float(cell.replace(',', '.') if cell.count(',') == 1 and '.' not in cell else cell)
+ANY_DAY = date(2000, 1, 3)
 
 
 def separator(source: str, kind: Kind) -> str:
@@ -187,43 +182,52 @@ def separator(source: str, kind: Kind) -> str:
     return ';' if len(first) > 1 and first[:len(HEADERS[kind])] == HEADERS[kind] else ','
 
 
-def parse_row(kind: Kind, row: dict):
+def parse_row(kind: Kind, row: dict, mark: str = '.'):
+    """The record one row describes and, when its decimals were rounded, the delivery weight as written; or
+    `CellErrors` naming every cell that cannot be read. `mark` is the file's decimal mark."""
+    problems = []
+    def read(how, key, *rest):
+        try:
+            return how(key, row[key], *rest)
+        except CellError as error:
+            problems.append(error)
     def integer(key):
-        if not re.fullmatch(r'[0-9]{1,18}', row[key]):
-            raise CellError(key, 'Use a nonnegative whole number in the stated unit.')
-        return int(row[key])
-    if (active := BOOLEANS.get(row['active'].strip().casefold())) is None:
-        raise CellError('active', 'Use true or false.')
-    amounts = {key: integer(key) for key in DIMENSIONS}
-    optional = {key: integer(key) for key in OPTIONAL_HEADERS[kind] if row.get(key) and key not in CODES}
+        return read(whole_number, key, mark)
+    active = read(yes_or_no, 'active')
+    written = None
+    optional = {key: integer(key) for key in OPTIONAL_HEADERS[kind] if row.get(key, '').strip() and key not in CODES}
     codes = {key: row[key].strip() for key in CODES if row.get(key, '').strip()}
     if kind == 'vehicles':
-        def hours(day):
-            if not row[day].strip():
-                return None
-            if not (m := re.fullmatch(r'\s*([0-9]{2}:[0-9]{2})\s*-\s*([0-9]{2}:[0-9]{2})\s*', row[day])):
-                raise CellError(day, 'Write working hours as 07:30-17:00, or leave the cell empty for a day off.')
-            return {'start': m.group(1), 'end': m.group(2)}
-        return VehicleSource.model_validate({
+        record = {
             'fleet_number': row['fleet_number'], 'active': active,
-            'routing': {key: integer(key) for key in TRUCK_FIELDS}, 'capacity': amounts,
+            'routing': {key: integer(key) for key in TRUCK_FIELDS}, 'capacity': {key: integer(key) for key in DIMENSIONS},
             'skills': row['skills'].split('|') if row['skills'] else [],
-            'hours': {day: hours(day) for day in DAYS},
+            'hours': {day: read(working_hours, day) for day in DAYS},
             'cost': {'currency': 'EUR', **{key: integer(key) for key in ['fixed_minor', 'per_km_minor', 'per_hour_minor']}},
-            'limits': optional, **codes})
-    location = None
-    if row['latitude'] or row['longitude']:
-        try:
-            location = {'latitude': decimal(row['latitude']), 'longitude': decimal(row['longitude']), 'reviewed': False}
-        except ValueError:
-            raise CellError('location', 'Provide both numeric latitude and longitude, or leave both empty.') from None
-    return OrderInput.model_validate({
-        'external_id': row['external_id'], 'service_date': row['service_date'], 'active': active,
-        'address': row['address'], 'location': location,
-        'time_window': {'start': row['time_window_start'], 'end': row['time_window_end']},
-        'service_seconds': integer('service_seconds'), 'demand': amounts,
-        'required_skills': row['required_skills'].split('|') if row['required_skills'] else [],
-        'instructions': row['instructions'], **optional, **codes})
+            'limits': optional, **codes}
+    else:
+        location = None
+        if row['latitude'] or row['longitude']:
+            try:
+                location = {'latitude': coordinate(row['latitude']), 'longitude': coordinate(row['longitude']), 'reviewed': False}
+            except ValueError:
+                problems.append(CellError('location', 'Provide both numeric latitude and longitude, or leave both empty.'))
+        kilograms, rounded = read(load_weight, 'weight_kg', mark) or (None, False)
+        if rounded:
+            written = row['weight_kg'].strip()
+        day = read(service_day, 'service_date')
+        record = {
+            'external_id': row['external_id'], 'service_date': day, 'active': active,
+            'address': row['address'], 'location': location,
+            # Without a readable date, the times are still checked as written.
+            'time_window': {key: read(moment, f'time_window_{key}', day or ANY_DAY) for key in ('start', 'end')},
+            'service_seconds': integer('service_seconds'),
+            'demand': {key: kilograms if key == 'weight_kg' else integer(key) for key in DIMENSIONS},
+            'required_skills': row['required_skills'].split('|') if row['required_skills'] else [],
+            'instructions': row['instructions'], **optional, **codes}
+    if problems:
+        raise CellErrors(problems)
+    return (VehicleSource if kind == 'vehicles' else OrderInput).model_validate(record), written
 
 
 def same_place(a, b) -> bool:
@@ -283,8 +287,9 @@ def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_ru
         return result
     # Depots and places by code, for the codes vehicles and deliveries name.
     sites = {row.data.code: row for row in read_depots(session, owner)}
-    reader = csv.reader(io.StringIO(source, newline=''), delimiter=separator(source, kind), strict=True)
-    parsed, seen, extra = [], set(), []
+    delimiter = separator(source, kind)
+    reader = csv.reader(io.StringIO(source, newline=''), delimiter=delimiter, strict=True)
+    parsed, seen, extra, written = [], set(), [], {}
     try:
         columns = next(reader, [])
         basic, extra = columns[:len(HEADERS[kind])], columns[len(HEADERS[kind]):]
@@ -310,12 +315,19 @@ def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_ru
             if code := values.get('customer', '').strip():
                 if code not in customers:
                     result.errors.append(RowError(row=number, field='customer', message='No saved customer has this code.'))
+                    try:
+                        parse_row(kind, values, ',' if delimiter == ';' else '.')
+                    except CellErrors as row_error:  # Named now rather than after the code is corrected.
+                        result.errors.extend(RowError(row=number, field=e.field, message=e.message) for e in row_error.errors)
+                    except ValidationError:
+                        pass  # An address left to the customer, for example, is not a mistake of its own.
                     continue
                 # A row for a saved customer may leave the address to the customer.
                 if not values['address'].strip():
                     values['address'] = customers[code].address
             try:
-                model = parse_row(kind, values)
+                # Semicolons separate the columns where the comma is the decimal mark.
+                model, written[number] = parse_row(kind, values, ',' if delimiter == ';' else '.')
                 named = [('start', model.start), ('end', model.end)] if kind == 'vehicles' else [('ships_from', model.ships_from)]
                 if problem := next(((field, code) for field, code in named if code and code not in sites), None):
                     result.errors.append(RowError(row=number, field=problem[0], message='No depot or place has this code.'))
@@ -334,8 +346,9 @@ def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_ru
                 else:
                     parsed.append((number, model))
                     seen.add(key)
-            except CellError as error:
-                result.errors.append(RowError(row=number, field=error.field, message=error.message))
+            except CellErrors as row_error:
+                for error in row_error.errors:
+                    result.errors.append(RowError(row=number, field=error.field, message=error.message))
             except ValidationError as error:
                 for e in error.errors(include_input=False, include_url=False):
                     message, template, values = plain(e)
@@ -471,7 +484,7 @@ def import_csv(session: Session, owner: UUID, kind: Kind, content: bytes, dry_ru
             continue
         preview = PreviewRow(row=number, action='UPDATE' if changes else 'UNCHANGED' if old else 'INSERT', data=model,
                              changes=changes, address_match=matches.get(number), numbered=number in numbered,
-                             version=old.version if old else None)
+                             weight_in_file=written[number], version=old.version if old else None)
         if kind == 'orders':
             preview.location_source = ('FILE' if number in from_file else 'SAVED' if number in kept
                                        else 'CUSTOMER' if number in matched else 'ADDRESS' if number in matches else 'NONE')

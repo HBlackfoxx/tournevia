@@ -170,6 +170,8 @@ export function Workspace({
           setPlaces(Array.isArray(all) && all.length ? all : [d]);
           setVehicles(v);
           setOrders(o);
+          // The last page can empty, for example while its entrances are confirmed: show the one before it.
+          if (offset && !o.length) setOffset(Math.max(0, offset - 50));
           // Selected records shown again are kept at their current version.
           const fresher = <T extends { id: string }>(chosen: T[], shown: T[]) =>
             chosen.some((c) => shown.some((r) => r.id === c.id))
@@ -264,6 +266,7 @@ export function Workspace({
           setSelection(null);
           setEditorDirty(false);
           if (otherDay) {
+            setNotice('');
             setDay(route.date!);
             setSelectedOrders([]);
             setSelectedVehicles([]);
@@ -298,8 +301,85 @@ export function Workspace({
   function navigate(next: Area) {
     void leave(() => enter(next));
   }
+  /** Another planning day, with nothing chosen on the previous one. */
+  function changeDay(next: string, then?: () => void) {
+    void leave(() => {
+      setSelection(null);
+      setEditorDirty(false);
+      setRouteDirty(false);
+      setNotice('');
+      setDay(next);
+      // The plan the address named belongs to the day it was opened for.
+      setRequestedPlan(null);
+      setOffset(0);
+      setSelectedOrders([]);
+      setSelectedVehicles([]);
+      then?.();
+    }, t('Discard unsaved route moves and change the planning date?'));
+  }
+  // Checking entrances one after another goes through the list on screen: the day's deliveries without a
+  // point when that filter is on, those to review otherwise. The ones passed over are not proposed again
+  // until the editor closes.
+  const passed = useRef(new Map<string, 'missing' | 'review'>()),
+    waiting = useRef(new Set<string>());
+  // Close enough to read street names and tell buildings apart.
+  const entranceZoom = useRef(16);
+  const checking = filter === 'missing' ? 'missing' : 'review';
+  async function findNext(current: Order): Promise<Order | null> {
+    const list = await api<Order[]>(`orders?service_date=${day}&limit=250&status=${checking}${orderQuery}`);
+    waiting.current = new Set(list.map((o) => o.id));
+    const at = list.findIndex((o) => o.id === current.id);
+    return (
+      [...list.slice(at + 1), ...list.slice(0, Math.max(at, 0))].find((o) => !passed.current.has(o.id)) ??
+      null
+    );
+  }
+  function openNext(current: Order, next: Order | null, confirmed: boolean) {
+    const { external_id } = current.data;
+    if (!confirmed) passed.current.set(current.id, current.data.location ? 'review' : 'missing');
+    // The counts on screen follow at once; the reload below brings the server's.
+    else setOrderSummary((counts) => counts && { ...counts, review: Math.max(0, counts.review - 1) });
+    setEditorDirty(false);
+    setReload((n) => n + 1);
+    if (next) {
+      setNotice('');
+      setSelection({
+        kind: 'orders',
+        row: next,
+        view: 'location',
+        confirmed: confirmed ? external_id : undefined,
+      });
+      return;
+    }
+    // Those a colleague confirmed or deleted meanwhile no longer wait; the list read names only its own kind.
+    const left = [...passed.current].filter(
+      ([id, kind]) => kind !== checking || waiting.current.has(id),
+    ).length;
+    passed.current.clear();
+    ended.current = true;
+    setSelection(null);
+    setNotice(
+      [
+        confirmed && t('Entrance of {0} confirmed.', external_id),
+        left
+          ? plural(left, '{0} delivery you skipped still waits.', '{0} deliveries you skipped still wait.')
+          : t('No other delivery of this list to check.'),
+      ]
+        .filter(Boolean)
+        .join(' '),
+    );
+  }
+  // The button a round started from goes away with the last entrance; its closing message takes the focus.
+  const ended = useRef(false),
+    noticeArea = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!ended.current || !notice) return;
+    ended.current = false;
+    noticeArea.current?.focus({ preventScroll: true });
+  }, [notice]);
   function select(next: Selection | null) {
     void leave(() => {
+      passed.current.clear();
       setSelection(next);
       setEditorDirty(false);
       setNotice('');
@@ -325,9 +405,16 @@ export function Workspace({
     total = countOf(summary, filter) ?? rows.length,
     narrowed = filter !== 'all' || !!search;
   function changeFilter(next: string) {
+    setNotice('');
     setFilter(next);
     setOffset(0);
     setVehicleOffset(0);
+  }
+  /** How many deliveries of the list wait for a check of their entrance, besides this one. */
+  function toCheck(row?: Order): number {
+    const point = row?.data.location;
+    const itself = checking === 'missing' ? !point : !!point && !point.reviewed;
+    return Math.max(0, (countOf(orderSummary, checking) ?? 0) - (itself ? 1 : 0));
   }
   const sourcesVisible = area === 'orders' || area === 'vehicles';
   const firstUse =
@@ -509,19 +596,7 @@ export function Workspace({
                 value={day}
                 required
                 onChange={(e) => {
-                  const next = e.target.value;
-                  if (next)
-                    void leave(() => {
-                      setSelection(null);
-                      setEditorDirty(false);
-                      setRouteDirty(false);
-                      setDay(next);
-                      // The plan the address named belongs to the day it was opened for.
-                      setRequestedPlan(null);
-                      setOffset(0);
-                      setSelectedOrders([]);
-                      setSelectedVehicles([]);
-                    }, t('Discard unsaved route moves and change the planning date?'));
+                  if (e.target.value) changeDay(e.target.value);
                 }}
               />
             </label>
@@ -593,7 +668,13 @@ export function Workspace({
               )}
               {sourcesVisible && (
                 <div className="actions">
-                  <button className="secondary" onClick={() => setImporting((v) => !v)}>
+                  <button
+                    className="secondary"
+                    onClick={() => {
+                      setNotice('');
+                      setImporting((v) => !v);
+                    }}
+                  >
                     {importing ? t('Close import') : t('Import CSV')}
                   </button>
                   {!importing && (
@@ -655,7 +736,7 @@ export function Workspace({
             )}
             {area === 'planning' && <SystemStatusBanner />}
             {notice && (
-              <p role="status" className="success">
+              <p ref={noticeArea} tabIndex={-1} role="status" className="success">
                 {notice}
               </p>
             )}
@@ -853,12 +934,29 @@ export function Workspace({
                     <input
                       type="search"
                       value={query}
-                      onChange={(e) => setQuery(e.target.value)}
+                      onChange={(e) => {
+                        setNotice('');
+                        setQuery(e.target.value);
+                      }}
                       placeholder={
                         area === 'orders' ? t('Search ID or address') : t('Search fleet identifier')
                       }
                     />
                   </label>
+                  {area === 'orders' && filter === checking && rows.length > 0 && (
+                    <button
+                      className="check-entrances"
+                      // Not while the rows on screen are still those of the previous list. It stays focusable:
+                      // closing the editor returns the focus here while the list reloads.
+                      aria-disabled={busy || !!error}
+                      onClick={() => {
+                        if (!busy && !error)
+                          select({ kind: 'orders', row: rows[0] as Order, view: 'location' });
+                      }}
+                    >
+                      {t('Check one by one')}
+                    </button>
+                  )}
                   {rows.length > 0 && (
                     <>
                       <label className="check page-selection">
@@ -1209,9 +1307,26 @@ export function Workspace({
                 key={area}
                 kind={area === 'orders' ? 'orders' : 'vehicles'}
                 onCommit={() => setReload((n) => n + 1)}
-                onReview={(next) => {
-                  setImporting(false);
-                  setFilter(next);
+                onReview={(next, days, all) => {
+                  // The file may be for another day than the one on screen, or for several.
+                  const choices = days.length ? days : all;
+                  const target = !choices.length || choices.includes(day) ? day : choices[0];
+                  const others = days.filter((d) => d !== target);
+                  const show = () => {
+                    setImporting(false);
+                    setQuery('');
+                    setSearch('');
+                    changeFilter(next);
+                    if (others.length)
+                      setNotice(
+                        t(
+                          'The file also has deliveries to check on other days: {0}.',
+                          others.map((d) => serviceDay(d)).join(' · '),
+                        ),
+                      );
+                  };
+                  if (target === day) show();
+                  else changeDay(target, show);
                 }}
               />
             )}
@@ -1390,6 +1505,10 @@ export function Workspace({
                   vehicles={vehicles}
                   onDirtyChange={setEditorDirty}
                   addressLookup={configuration.address_lookup}
+                  zoom={entranceZoom}
+                  toCheck={toCheck(selection.row as Order | undefined)}
+                  findNext={findNext}
+                  onNext={openNext}
                   onSaved={(kind, row, view) => {
                     setEditorDirty(false);
                     setSelection({ kind, row, view });

@@ -144,7 +144,8 @@ button {
 button:hover {
   background: var(--accent-hover);
 }
-button:disabled {
+button:disabled,
+button[aria-disabled='true'] {
   background: var(--surface-muted);
   color: var(--muted);
   cursor: not-allowed;

@@ -40,6 +40,7 @@ FastAPI, Pydantic 2 and pydantic-settings, SQLAlchemy 2 with psycopg 3, Alembic,
 | [records.py](../../backend/app/records.py) | Tables `vehicles`, `orders`, `customers`; `DataError`; listing, filters and search; `write_record` (create or version-checked update); depot changes; deleting deliveries. |
 | [data_api.py](../../backend/app/data_api.py) | HTTP handlers for depots, vehicles, deliveries, customers, imports, address lookup, road access checks and company settings. |
 | [imports.py](../../backend/app/imports.py) | CSV import: exact headers, per-cell errors, location warnings, preview (`dry_run`) and atomic commit sharing the same validation. |
+| [cells.py](../../backend/app/cells.py) | How one CSV cell is read: French and ISO dates, times in Paris, numbers and weights; anything ambiguous is refused. |
 | [geocoding.py](../../backend/app/geocoding.py) | Address search through the installation's addok, or IGN's public service when a company allows it. |
 | [numbering.py](../../backend/app/numbering.py) | Delivery number formats such as `LIV-{YYYY}-{N:4}` and the next free number. |
 | [examples.py](../../backend/app/examples.py) | The fictional example depot, vehicles and deliveries a company can add and remove. |

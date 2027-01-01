@@ -208,8 +208,10 @@ Add columns as **optional trailing** columns instead.
    columns must keep their order; an empty cell keeps the model default.
 2. Read it in `parse_row`. Optional columns are parsed as whole numbers unless they are listed in `CODES`
    (text such as a customer or depot code), and for vehicles they go into `limits`; a column of another
-   kind needs its own handling there. Refuse a bad cell with `CellError(column, 'fixed sentence')` so the
-   preview shows it on the right row and column.
+   kind needs its own handling there. For one, write a reader in
+   [cells.py](../../backend/app/cells.py) that raises `CellError(field, 'fixed sentence')` for a bad cell, and
+   call it there through `read(reader, column)` when `row.get(column, '').strip()` is not empty, since files
+   without the column must still import: the preview then names every bad cell of the row at once.
 3. If an existing record changes through an import with `update_existing`, check that `changed_fields`
    reports the new field in a readable way, and add its label in `ImportPanel.tsx`.
 4. Regenerate the contracts: `web/src/csv-columns.json` updates the import screen and the template file

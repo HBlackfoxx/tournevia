@@ -1,5 +1,5 @@
 import { plural, t, useLanguage } from './i18n';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { components } from './api-types';
 import {
   api,
@@ -42,6 +42,8 @@ export type Selection = {
   kind: 'depot' | 'orders' | 'vehicles' | 'customers';
   row?: Row;
   view?: 'location';
+  /** The delivery whose entrance was confirmed just before this one was opened. */
+  confirmed?: string;
   /** A new depot (DEPOT) or other place (PLACE). */
   placeKind?: 'DEPOT' | 'PLACE';
 };
@@ -179,6 +181,10 @@ export function SourceEditor({
   points,
   vehicles,
   onSaved,
+  zoom,
+  toCheck = 0,
+  findNext,
+  onNext,
   onDeleted,
   onSelect,
   onClose,
@@ -194,6 +200,14 @@ export function SourceEditor({
   vehicles: Vehicle[];
   /** `view`: the editor reopens where the record was saved from, so a saved pin can be reviewed next. */
   onSaved: (kind: Selection['kind'], row: Row, view?: Selection['view']) => void;
+  /** How close the map shows an entrance, kept from one record to the next. */
+  zoom?: React.RefObject<number>;
+  /** How many other deliveries wait for a check of their entrance. */
+  toCheck?: number;
+  /** The next one after this delivery, or null when none is left. */
+  findNext?: (current: Order) => Promise<Order | null>;
+  /** Opens it: this delivery's entrance was `confirmed`, or passed over. */
+  onNext?: (current: Order, next: Order | null, confirmed: boolean) => void;
   /** A delivery was deleted from this editor. */
   onDeleted?: (row: Order) => void;
   onSelect: (id: string) => void;
@@ -231,6 +245,7 @@ export function SourceEditor({
     [picking, setPicking] = useState(false);
   const [vehicleId, setVehicleId] = useState(vehicles[0]?.id ?? '');
   const [access, setAccess] = useState<AccessCheck | null>(null);
+  const [mapShown, setMapShown] = useState(false);
   // A new delivery proposes the company's next number; the server gives the final one on saving,
   // so two people adding deliveries at once never receive the same number.
   const [proposed, setProposed] = useState<string | null>(null);
@@ -260,6 +275,7 @@ export function SourceEditor({
     };
   }, [serviceDate]);
   const dialog = useRef<HTMLElement>(null);
+  const heading = useId();
   const errorNotice = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (error) {
@@ -292,9 +308,14 @@ export function SourceEditor({
   }, [panel]);
   const revision = useRef(0);
   const mapArea = useRef<HTMLElement>(null);
-  const mounted = useRef(true);
+  const form = useRef<HTMLFormElement>(null);
+  const mounted = useRef(true),
+    opened = useRef(0);
+  /** The end of a double click on the previous delivery, whose buttons were in the same place. */
+  const stray = (e: React.MouseEvent) => e.detail > 1 && Date.now() - opened.current < 500;
   useEffect(() => {
     mounted.current = true;
+    opened.current = Date.now();
     return () => {
       mounted.current = false;
       revision.current++;
@@ -307,6 +328,9 @@ export function SourceEditor({
     location?.latitude !== originalLocation?.latitude ||
     location?.longitude !== originalLocation?.longitude;
   const readdressed = !!row && pointInDoubt(row.data, data);
+  // A saved delivery whose entrance waits for its check, and whether the point shown is the one to confirm.
+  const unchecked = kind === 'orders' && !!row && !originalLocation?.reviewed && !!findNext && !!onNext;
+  const confirmable = unchecked && !!originalLocation && !moved && !readdressed;
   const numbered = !row && !!proposed && 'external_id' in data && data.external_id === proposed;
   // The proposed delivery number arrives after opening; it is not a change the person made.
   const dirty = row
@@ -521,12 +545,12 @@ export function SourceEditor({
       </fieldset>
     );
   }
-  async function submit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
+  /** Saves the form. With `confirm`, the entrance shown is confirmed and the next delivery to check opens. */
+  async function submit(form: HTMLFormElement, confirm = false) {
     setError('');
     setFieldErrors({});
     const errors: Record<string, string> = {};
-    for (const element of Array.from(e.currentTarget.elements))
+    for (const element of Array.from(form.elements))
       if (element instanceof HTMLInputElement && element.name && !element.validity.valid)
         errors[element.name] = invalidMessage(element);
     const window = 'time_window' in data ? data.time_window : null;
@@ -583,13 +607,20 @@ export function SourceEditor({
     }
     setBusy(true);
     try {
+      // Found before saving, while this delivery still has its place in the list.
+      const next = confirm ? await findNext!(row as Order) : null;
+      const record = confirm ? { ...data, location: { ...location!, reviewed: true } } : data;
       const result = await save<Row>(
         kind === 'depot'
           ? `depots${row ? '/' + row.id : ''}`
           : `${kind}${row ? '/' + row.id : numbered ? '?assign_identifier=true' : ''}`,
-        skillPath ? ({ ...data, [skillPath]: codes } as Data) : data,
+        skillPath ? ({ ...record, [skillPath]: codes } as Data) : (record as Data),
         row?.version,
       );
+      if (confirm && (result as Order).data.location?.reviewed) {
+        if (mounted.current) onNext!(result as Order, next, true);
+        return;
+      }
       // A delivery whose address changed and whose point now needs a review goes on to that review.
       const toReview =
         kind === 'orders' && readdressed && (result as Order).data.location?.reviewed === false;
@@ -599,6 +630,19 @@ export function SourceEditor({
         setError(e instanceof Error ? e.message : t('Save failed. Your edits remain here.'));
         if (e instanceof ApiError) setFieldErrors(e.fields);
       }
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+  /** Leaves this entrance unconfirmed and opens the next delivery to check. */
+  async function pass() {
+    setBusy(true);
+    setError('');
+    try {
+      const next = await findNext!(row as Order);
+      if (mounted.current) onNext!(row as Order, next, false);
+    } catch (e) {
+      if (mounted.current) setError(e instanceof Error ? e.message : t('Could not open the next delivery.'));
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -657,7 +701,9 @@ export function SourceEditor({
       role="dialog"
       aria-modal="true"
       className={`editor editor-${kind} ${panel === 'location' ? 'location-editor' : ''}`}
-      aria-label={t('Record editor')}
+      // Read out when it opens: which record this is and, in a round of checks, what was just confirmed.
+      aria-labelledby={`${heading}-title`}
+      aria-describedby={`${heading}-round`}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && !busy) {
           e.stopPropagation();
@@ -684,7 +730,7 @@ export function SourceEditor({
     >
       <div className="section-heading">
         <div>
-          <h2>
+          <h2 id={`${heading}-title`}>
             {panel === 'location'
               ? t('Review delivery entrance')
               : // Whole phrases: languages put the article and the verb differently ("Ajouter un lieu").
@@ -723,6 +769,16 @@ export function SourceEditor({
                 ? t('Saved customer · its deliveries reuse this reviewed entrance')
                 : `${serviceDay(day)} · ${t('Paris time')}`}
           </p>
+          {unchecked && panel === 'location' && (selection.confirmed || toCheck > 0) && (
+            <p className="help entrance-round" id={`${heading}-round`}>
+              {selection.confirmed && (
+                <>
+                  <Icon name="check" size={16} /> {t('Entrance of {0} confirmed.', selection.confirmed)}{' '}
+                </>
+              )}
+              {toCheck > 0 && plural(toCheck, '{0} other delivery to check', '{0} other deliveries to check')}
+            </p>
+          )}
         </div>
         <div className="editor-header-actions">
           {kind === 'orders' && panel === 'location' && (
@@ -769,7 +825,15 @@ export function SourceEditor({
           kind === 'depot' || kind === 'customers' || panel === 'location' ? 'editor-grid entrance-grid' : ''
         }
       >
-        <form id="source-form" noValidate onSubmit={(e) => void submit(e)}>
+        <form
+          id="source-form"
+          ref={form}
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit(e.currentTarget);
+          }}
+        >
           <fieldset disabled={busy}>
             {kind === 'vehicles' && (
               <>
@@ -1266,7 +1330,9 @@ export function SourceEditor({
               </section>
             )}
             <div className="editor-save">
-              <span>{dirty ? t('Unsaved changes') : row ? t('Saved record') : t('Not saved yet')}</span>
+              <span hidden={panel === 'location' && unchecked && !dirty}>
+                {dirty ? t('Unsaved changes') : row ? t('Saved record') : t('Not saved yet')}
+              </span>
               {kind === 'orders' && row && onDeleted && panel !== 'location' && (
                 <button
                   type="button"
@@ -1277,7 +1343,33 @@ export function SourceEditor({
                   {t('Delete delivery')}
                 </button>
               )}
-              <button disabled={busy || (!dirty && panel === 'location')} type="submit">
+              {panel === 'location' && unchecked && !dirty && toCheck > 0 && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={(e) => !stray(e) && void pass()}
+                >
+                  {t('Skip')}
+                </button>
+              )}
+              {panel === 'location' && confirmable && (
+                // Not the form's submit button, so Enter in a field never confirms an entrance; and only once
+                // its map is drawn, so an entrance is never confirmed unseen.
+                <button
+                  type="button"
+                  disabled={busy || !mapShown}
+                  onClick={(e) => !stray(e) && void submit(form.current!, true)}
+                >
+                  {busy ? t('Working…') : toCheck > 0 ? t('Confirm and next') : t('Confirm entrance')}
+                </button>
+              )}
+              <button
+                hidden={panel === 'location' && confirmable && !dirty}
+                className={panel === 'location' && confirmable ? 'secondary' : undefined}
+                disabled={busy || (!dirty && panel === 'location')}
+                type="submit"
+              >
                 {busy
                   ? t('Working…')
                   : panel === 'location'
@@ -1313,6 +1405,8 @@ export function SourceEditor({
               onSelect={(id) => {
                 if (!busy) onSelect(id);
               }}
+              onShown={() => setMapShown(true)}
+              zoom={zoom}
             />
           </aside>
         )}

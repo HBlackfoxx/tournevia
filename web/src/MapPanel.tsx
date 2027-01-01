@@ -1,5 +1,5 @@
 import { t, useLanguage } from './i18n';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { Map as MapType, Marker as MarkerType, GeoJSONSource, Popup as PopupType } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
@@ -95,6 +95,14 @@ export type MapPoint = {
   detail?: string;
   address?: string;
 };
+/** A point a map can show: a typed coordinate may still be missing or out of range. */
+const placed = (point?: Location | null): point is Location =>
+  !!point &&
+  Number.isFinite(point.latitude) &&
+  Number.isFinite(point.longitude) &&
+  Math.abs(point.latitude) <= 90 &&
+  Math.abs(point.longitude) <= 180;
+const placeOf = (point: Location) => `${point.latitude},${point.longitude}`;
 export type MapRoute = { id: string; color: string; geometry: number[][]; selected?: boolean };
 export function MapPanel({
   style,
@@ -105,6 +113,8 @@ export function MapPanel({
   picking,
   onPick,
   onSelect,
+  onShown,
+  zoom,
   routes,
   onRouteSelect,
   overlays,
@@ -118,6 +128,10 @@ export function MapPanel({
   picking: boolean;
   onPick: (point: Location) => void;
   onSelect: (id: string) => void;
+  /** The map is drawn, or cannot be: there is nothing more to wait for. */
+  onShown?: () => void;
+  /** How close to show the draft point. It follows the person's own zoom, so the next map opens as they left this one. */
+  zoom?: RefObject<number>;
   routes?: MapRoute[];
   onRouteSelect?: (id: string) => void;
   /** Elements drawn over the map, such as a route legend, that fitted points should stay clear of. */
@@ -133,10 +147,13 @@ export function MapPanel({
   const centered = useRef<string | null>(null);
   const popup = useRef<PopupType | null>(null);
   const heading = useRef<HTMLDivElement>(null);
-  const callbacks = useRef({ picking, onPick, onSelect, onRouteSelect, overlays });
-  callbacks.current = { picking, onPick, onSelect, onRouteSelect, overlays };
+  const callbacks = useRef({ draft, picking, onPick, onSelect, onShown, onRouteSelect, overlays });
+  callbacks.current = { draft, picking, onPick, onSelect, onShown, onRouteSelect, overlays };
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (ready || failed) callbacks.current.onShown?.();
+  }, [ready, failed]);
   useEffect(() => {
     if (!container.current || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => map.current?.resize());
@@ -154,11 +171,14 @@ export function MapPanel({
         if (!active || !container.current) return;
         try {
           lib.setWorkerUrl(workerUrl);
+          // Opened at the point itself, the map draws its surroundings first and only once.
+          const point = placed(callbacks.current.draft) ? callbacks.current.draft : null;
+          if (point) centered.current = placeOf(point);
           const instance = new lib.Map({
             container: container.current,
             style,
-            center: [2.375, 48.835],
-            zoom: 11,
+            center: point ? [point.longitude, point.latitude] : [2.375, 48.835],
+            zoom: point ? (zoom?.current ?? 14) : 11,
             locale: {
               'NavigationControl.ZoomIn': t('Zoom in'),
               'NavigationControl.ZoomOut': t('Zoom out'),
@@ -183,13 +203,21 @@ export function MapPanel({
           instance.on('load', () => {
             if (active) setReady(true);
           });
+          // The library names no input event for a single notch of the wheel, so the map's own moves are the
+          // ones marked. Looking around without a point says nothing about how close to show an entrance.
+          instance.on('zoomend', (event) => {
+            if (zoom && !('own' in event) && placed(callbacks.current.draft))
+              zoom.current = instance.getZoom();
+          });
           instance.on('click', (event) => {
-            if (callbacks.current.picking)
-              callbacks.current.onPick({
-                latitude: +event.lngLat.lat.toFixed(6),
-                longitude: +event.lngLat.wrap().lng.toFixed(6),
-                reviewed: false,
-              });
+            if (!callbacks.current.picking) return;
+            // A point placed from close by stays as close.
+            if (zoom) zoom.current = Math.max(zoom.current, instance.getZoom());
+            callbacks.current.onPick({
+              latitude: +event.lngLat.lat.toFixed(6),
+              longitude: +event.lngLat.wrap().lng.toFixed(6),
+              reviewed: false,
+            });
           });
         } catch {
           setFailed(true);
@@ -205,7 +233,7 @@ export function MapPanel({
       map.current?.remove();
       map.current = null;
     };
-  }, [style, language]);
+  }, [style, language, zoom]);
   useEffect(() => {
     if (!ready || !map.current) return;
     let active = true;
@@ -228,6 +256,7 @@ export function MapPanel({
             maxZoom: 14,
             duration: 0,
           },
+          { own: true },
         );
       }
       markers.current.forEach((m) => m.remove());
@@ -259,22 +288,19 @@ export function MapPanel({
             .addTo(map.current),
         );
       }
-      if (
-        draft &&
-        Number.isFinite(draft.latitude) &&
-        Number.isFinite(draft.longitude) &&
-        Math.abs(draft.latitude) <= 90 &&
-        Math.abs(draft.longitude) <= 180
-      ) {
+      if (placed(draft)) {
         markers.current.push(
           new lib.Marker({ color: '#1766e8' })
             .setLngLat([draft.longitude, draft.latitude])
             .addTo(map.current),
         );
-        const at = `${draft.latitude},${draft.longitude}`;
+        const at = placeOf(draft);
         if (centered.current !== at) {
           centered.current = at;
-          map.current.easeTo({ center: [draft.longitude, draft.latitude], zoom: 14, duration: 0 });
+          map.current.easeTo(
+            { center: [draft.longitude, draft.latitude], zoom: zoom?.current ?? 14, duration: 0 },
+            { own: true },
+          );
         }
       }
       for (const point of snapped ?? []) {
@@ -315,7 +341,7 @@ export function MapPanel({
     return () => {
       active = false;
     };
-  }, [points, selected, draft, snapped, ready, routes, stale]);
+  }, [points, selected, draft, snapped, ready, routes, stale, zoom]);
   useEffect(() => {
     const instance = map.current;
     if (!ready || !instance || !routes) return;

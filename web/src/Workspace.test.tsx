@@ -5,7 +5,19 @@ import type { Depot, Order, Plan, Vehicle } from './api';
 import { Workspace, readRoute, routeHash } from './Workspace';
 import { saved, savedVehicles, sourceResponse } from './test-server';
 
-vi.mock('./MapPanel', () => ({ MapPanel: () => null }));
+// A map that is drawn at once; `held` keeps it undrawn.
+const map = vi.hoisted(() => ({ held: false }));
+vi.mock('./MapPanel', async () => {
+  const { useEffect } = await import('react');
+  return {
+    MapPanel: ({ onShown }: { onShown?: () => void }) => {
+      useEffect(() => {
+        if (!map.held) onShown?.();
+      });
+      return null;
+    },
+  };
+});
 
 it('keeps selections through actual source pagination and clears them on a service-date change', async () => {
   sessionStorage.clear();
@@ -440,7 +452,7 @@ it('asks in its own dialog before an open record loses unsaved edits', async () 
     />,
   );
   fireEvent.click((await screen.findAllByRole('button', { name: /^Edit/ }))[0]);
-  const editor = await screen.findByRole('dialog', { name: 'Record editor' });
+  const editor = await screen.findByRole('dialog', { name: /^Edit vehicle/ });
   fireEvent.change(within(editor).getByLabelText('Fleet number'), { target: { value: 'VUL-99' } });
   fireEvent.click(screen.getByRole('button', { name: 'Deliveries' }));
   const question = await screen.findByRole('alertdialog', { name: 'Discard unsaved record changes?' });
@@ -451,7 +463,7 @@ it('asks in its own dialog before an open record loses unsaved edits', async () 
   fireEvent.click(within(editor).getByRole('button', { name: 'Close editor' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
   await waitFor(() =>
-    expect(screen.queryByRole('dialog', { name: 'Record editor' })).not.toBeInTheDocument(),
+    expect(screen.queryByRole('dialog', { name: /^Edit vehicle/ })).not.toBeInTheDocument(),
   );
   expect(browser).not.toHaveBeenCalled();
 });
@@ -656,6 +668,299 @@ it('does not carry the plan named in the URL to another planning date', async ()
   fireEvent.change(screen.getByLabelText('Planning date'), { target: { value: '2026-09-24' } });
   await waitFor(() => expect(window.location.hash).toBe('#/planning?date=2026-09-24'));
   expect(reads.filter((path) => path.includes('/plans/3f0c1c1e-0000-4000-8000-00000000000a'))).toEqual([]);
+});
+
+describe('checking entrances one after another', () => {
+  const point = { latitude: 48.84, longitude: 2.38, reviewed: false };
+  /** Deliveries ORDER-1, ORDER-2… on a server that saves them, each with the given point. */
+  function open(points: (typeof point | null)[], day = '2026-09-23') {
+    const depot = fixture.depot as Depot;
+    const orders = points.map((location, i) => ({
+      ...fixture.orders[0],
+      id: `order-${i + 1}`,
+      version: 1,
+      data: { ...fixture.orders[0].data, external_id: `ORDER-${i + 1}`, location },
+    })) as Order[];
+    const puts: [string, Order['data']][] = [];
+    const fetch = vi.fn(async (path: string, options?: RequestInit) => {
+      if (options?.method === 'PUT') {
+        const at = orders.findIndex((o) => path.endsWith(`/${o.id}`)),
+          data = JSON.parse(options.body as string) as Order['data'];
+        puts.push([orders[at].data.external_id, data]);
+        orders[at] = { ...orders[at], version: orders[at].version + 1, data };
+        return { ok: true, json: async () => orders[at] };
+      }
+      return {
+        ok: true,
+        json: async () =>
+          path.endsWith('/depot')
+            ? depot
+            : (sourceResponse(path, savedVehicles(fixture.vehicles), orders) ?? []),
+      };
+    });
+    vi.stubGlobal('fetch', fetch);
+    window.history.replaceState(null, '', `/#/orders?date=${day}`);
+    render(
+      <Workspace
+        depot={depot}
+        configuration={{
+          mode: 'local_demo',
+          company_name: 'Demo',
+          data_kind: 'SYNTHETIC',
+          examples: false,
+          map_style_url: '',
+          safety_margin_minutes: 15,
+          travel_time_extra_percent: 0,
+        }}
+      />,
+    );
+    return { orders, puts, fetch };
+  }
+  const title = (id: string) => screen.findByText(id, { selector: '[role=dialog] .record-id' });
+  const button = (name: string | RegExp) => screen.getByRole('button', { name });
+  /** Once the list on screen is the one asked for. */
+  async function start() {
+    await waitFor(() => expect(button('Check one by one')).toHaveAttribute('aria-disabled', 'false'));
+    button('Check one by one').focus();
+    fireEvent.click(button('Check one by one'));
+  }
+  /** Once its map is drawn. */
+  async function confirm(name: string | RegExp = 'Confirm and next') {
+    await waitFor(() => expect(button(name)).toBeEnabled());
+    fireEvent.click(button(name));
+  }
+
+  it('confirms each entrance in one click and opens the next, coming back to none that was skipped', async () => {
+    const { puts } = open([point, { ...point, reviewed: true }, point, point]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Needs review 3' }));
+    await start();
+    await title('ORDER-1');
+    expect(screen.getByText('2 other deliveries to check')).toBeVisible();
+    fireEvent.click(button('Skip'));
+    await title('ORDER-3');
+    expect(puts).toEqual([]);
+    await confirm();
+    await title('ORDER-4');
+    expect(screen.getByText(/Entrance of ORDER-3 confirmed\./)).toBeVisible();
+    await confirm();
+    // ORDER-1 was skipped: the round ends and says so.
+    expect(
+      await screen.findByText('Entrance of ORDER-4 confirmed. 1 delivery you skipped still waits.'),
+    ).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(puts.map(([id, data]) => [id, data.location])).toEqual([
+      ['ORDER-3', { ...point, reviewed: true }],
+      ['ORDER-4', { ...point, reviewed: true }],
+    ]);
+    // A new round proposes it again, and confirms the last one.
+    await start();
+    await title('ORDER-1');
+    expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull();
+    await confirm('Confirm entrance');
+    expect(
+      await screen.findByText('Entrance of ORDER-1 confirmed. No other delivery of this list to check.'),
+    ).toBeVisible();
+  });
+
+  it('goes on from the delivery that was opened, then returns to those before it', async () => {
+    open([point, point, point]);
+    fireEvent.click(await screen.findByRole('button', { name: /Needs review · ORDER-2/ }));
+    await title('ORDER-2');
+    await confirm();
+    await title('ORDER-3');
+    await confirm();
+    await title('ORDER-1');
+  });
+
+  it('never confirms an entrance whose map is not drawn yet, nor one that is not saved', async () => {
+    map.held = true;
+    try {
+      const { puts } = open([point, null]);
+      fireEvent.click(await screen.findByRole('button', { name: /Needs review · ORDER-1/ }));
+      await title('ORDER-1');
+      expect(button('Confirm entrance')).toBeDisabled();
+      fireEvent.click(button('Close editor'));
+      fireEvent.click(await screen.findByRole('button', { name: /Location missing · ORDER-2/ }));
+      await title('ORDER-2');
+      expect(screen.queryByRole('button', { name: /^Confirm/ })).toBeNull();
+      expect(button('Skip')).toBeEnabled();
+      expect(puts).toEqual([]);
+    } finally {
+      map.held = false;
+    }
+  });
+
+  it('ignores the second click of a double click, on the button the next delivery puts in the same place', async () => {
+    const { puts } = open([point, point, point]);
+    fireEvent.click(await screen.findByRole('button', { name: /Needs review · ORDER-1/ }));
+    await title('ORDER-1');
+    await confirm();
+    await title('ORDER-2');
+    await waitFor(() => expect(button('Confirm and next')).toBeEnabled());
+    fireEvent.click(button('Confirm and next'), { detail: 2 });
+    fireEvent.click(button('Skip'), { detail: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await title('ORDER-2');
+    expect(puts.map(([id]) => id)).toEqual(['ORDER-1']);
+    // Someone who keeps clicking at a steady pace is not held up: this delivery has been on screen a while.
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 600);
+    fireEvent.click(button('Skip'), { detail: 3 });
+    clock.mockRestore();
+    await title('ORDER-3');
+  });
+
+  it('still counts a skipped delivery without a point after a round of reviews', async () => {
+    open([null, point]);
+    fireEvent.click(await screen.findByRole('button', { name: /Location missing · ORDER-1/ }));
+    await title('ORDER-1');
+    fireEvent.click(button('Skip'));
+    await title('ORDER-2');
+    await confirm(/^Confirm/);
+    expect(
+      await screen.findByText('Entrance of ORDER-2 confirmed. 1 delivery you skipped still waits.'),
+    ).toBeVisible();
+  });
+
+  it('tells a screen reader which delivery opened, what was confirmed, and ends on its closing message', async () => {
+    open([point, point]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Needs review 2' }));
+    await start();
+    await title('ORDER-1');
+    await confirm();
+    await title('ORDER-2');
+    const dialog = screen.getByRole('dialog', { name: 'Review delivery entrance · ORDER-2' });
+    expect(dialog).toHaveFocus();
+    expect(dialog).toHaveAccessibleDescription('Entrance of ORDER-1 confirmed.');
+    await confirm('Confirm entrance');
+    const closing = await screen.findByText(
+      'Entrance of ORDER-2 confirmed. No other delivery of this list to check.',
+    );
+    await screen.findByText('Every located delivery is reviewed');
+    expect(closing).toHaveFocus();
+    // It is about the list just finished: another list does not keep it.
+    fireEvent.change(screen.getByLabelText('Search deliveries of this day'), { target: { value: 'ORDER' } });
+    expect(closing).not.toBeInTheDocument();
+  });
+
+  it('does not count a skipped delivery that a colleague confirmed meanwhile', async () => {
+    const { orders } = open([point, point]);
+    fireEvent.click(await screen.findByRole('button', { name: /Needs review · ORDER-1/ }));
+    await title('ORDER-1');
+    fireEvent.click(button('Skip'));
+    await title('ORDER-2');
+    orders[0] = { ...orders[0], data: { ...orders[0].data, location: { ...point, reviewed: true } } };
+    await confirm(/^Confirm/);
+    expect(
+      await screen.findByText('Entrance of ORDER-2 confirmed. No other delivery of this list to check.'),
+    ).toBeVisible();
+  });
+
+  it('starts only from the list on screen, and returns to the deliveries left when a page empties', async () => {
+    const { fetch, puts } = open(Array.from({ length: 51 }, () => point));
+    const answer = fetch.getMockImplementation()!;
+    const listed = (id: string) => screen.findByRole('button', { name: `Needs review · ${id}` });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await listed('ORDER-1');
+    // The search field settles once, 250 ms after the page opens, and shows the first page.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    fetch.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path.includes('status=review')) await held;
+      return answer(path, options);
+    });
+    fireEvent.click(button('Needs review 51'));
+    expect(button('Check one by one')).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(button('Check one by one'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    release();
+    await waitFor(() => expect(button('Check one by one')).toHaveAttribute('aria-disabled', 'false'));
+    fireEvent.click(button('Next 50'));
+    await listed('ORDER-51');
+    await start();
+    await title('ORDER-51');
+    await confirm();
+    await title('ORDER-1');
+    fireEvent.click(button('Close editor'));
+    expect(await listed('ORDER-1')).toBeVisible();
+    expect(screen.queryByText('Every located delivery is reviewed')).toBeNull();
+    expect(puts.map(([id]) => id)).toEqual(['ORDER-51']);
+  });
+
+  it('stays on the delivery, its entrance unconfirmed, when the server refuses or the list cannot be read', async () => {
+    const { fetch } = open([point, point]);
+    fireEvent.click(await screen.findByRole('button', { name: /Needs review · ORDER-1/ }));
+    await title('ORDER-1');
+    const answer = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (options?.method === 'PUT')
+        return { ok: false, status: 412, json: async () => ({ detail: 'This record changed.' }) } as never;
+      return answer(path, options);
+    });
+    await confirm();
+    expect(await screen.findByText('This record changed.')).toBeVisible();
+    await title('ORDER-1');
+    expect(screen.getByText('Needs review', { selector: 'strong' })).toBeVisible();
+  });
+
+  /** Imports a file with one delivery per given day and point, then goes to check its points. */
+  async function importFor(rows: [string, typeof point][]) {
+    const { fetch } = open([], '2026-09-22');
+    const answer = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (path: string, options?: RequestInit) =>
+      path.includes('/imports/')
+        ? ({
+            ok: true,
+            json: async () => ({
+              committed: path.includes('dry_run=false'),
+              rows: rows.map(([service_date, location], i) => ({
+                row: i + 2,
+                action: 'INSERT',
+                data: { ...fixture.orders[0].data, external_id: `ORDER-${i}`, service_date, location },
+                location_source: 'FILE',
+              })),
+              errors: [],
+            }),
+          } as never)
+        : answer(path, options),
+    );
+    // A search left in the list would hide them.
+    fireEvent.change(await screen.findByLabelText('Search deliveries of this day'), {
+      target: { value: 'another' },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Import CSV' }));
+    fireEvent.change(screen.getByLabelText('Deliveries CSV file'), {
+      target: { files: [new File(['csv'], 'tomorrow.csv')] },
+    });
+    fireEvent.click(button('Preview CSV'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Import deliveries' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review the imported points' }));
+    await waitFor(() =>
+      expect(
+        fetch.mock.calls.some(([path]) =>
+          String(path).endsWith('orders?service_date=2026-09-23&limit=50&offset=0&status=review'),
+        ),
+      ).toBe(true),
+    );
+    expect(screen.getByLabelText('Planning date')).toHaveValue('2026-09-23');
+    expect(screen.getByLabelText('Search deliveries of this day')).toHaveValue('');
+  }
+
+  it('opens the day of an imported file to check its deliveries, and names its other days', async () => {
+    await importFor([
+      ['2026-09-26', point],
+      ['2026-09-23', point],
+      ['2026-09-24', { ...point, reviewed: true }],
+    ]);
+    expect(
+      screen.getByText('The file also has deliveries to check on other days: Sat, 26 Sept 2026.'),
+    ).toBeVisible();
+  });
+
+  it('opens that day too when every imported entrance is already confirmed', async () => {
+    await importFor([['2026-09-23', { ...point, reviewed: true }]]);
+    expect(screen.queryByText(/The file also has/)).toBeNull();
+  });
 });
 
 describe('links to plans', () => {

@@ -10689,6 +10689,17 @@
             "title": "Numbered",
             "default": false
           },
+          "weight_in_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight In File"
+          },
           "location_source": {
             "anyOf": [
               {

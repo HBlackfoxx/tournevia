@@ -148,7 +148,7 @@ def test_bad_csv_is_actionable_and_writes_nothing(client,mutation):
     text=(ROOT/'examples/orders.csv').read_text();lines=text.splitlines()
     if mutation=='duplicate':text+='\n'+lines[1]
     if mutation=='extra_column':text=text.replace('external_id,','unsupported,external_id,',1)
-    if mutation=='bad_number':text=text.replace(',1820,',',1.5,')
+    if mutation=='bad_number':text=text.replace(',6900,',',6.9,')
     if mutation=='bad_bool':text=text.replace(',true,',',yes,')
     if mutation=='bad_utf8':text=b'\xff'
     if mutation=='too_many':text='\n'.join([lines[0]]+[lines[1].replace('DEMO-ORDER-001',f'ID-{i}') for i in range(251)])
@@ -228,6 +228,29 @@ def test_a_file_saved_by_a_french_spreadsheet_reads_like_the_standard_one(client
     rows[1][2]='oui'
     out=io.StringIO();csv.writer(out,lineterminator='\n').writerows(rows[:2])
     assert upload(client,'orders',out.getvalue(),dry=True).json()['errors'][0]['message']=='Use true or false.'
+
+
+def test_french_dates_times_and_decimals_import_and_say_what_was_rounded(client):
+    rows=list(csv.reader(io.StringIO((ROOT/'examples/orders.csv').read_text(encoding='utf-8'))))
+    at={name:i for i,name in enumerate(rows[0])}
+    standard=upload(client,'orders',dry=True).json()['rows']
+    for row in rows[1:]:
+        for name in ('time_window_start','time_window_end'):
+            row[at[name]]=row[at[name]][11:16].replace(':','h')
+        row[at['service_date']]='23/09/2026'
+    exact=rows[2][at['weight_kg']]
+    rows[2][at['weight_kg']]=f'{int(exact)-1},25'
+    out=io.StringIO();csv.writer(out,delimiter=';',lineterminator='\r\n').writerows(rows)
+    preview=upload(client,'orders',out.getvalue(),dry=True).json()
+    assert preview['errors']==[] and [r['data'] for r in preview['rows']]==[r['data'] for r in standard]
+    assert [r['weight_in_file'] for r in preview['rows']]==[None,f'{int(exact)-1},25']
+    assert upload(client,'orders',out.getvalue()).json()['inserted']==2
+    # The standard file now brings nothing new, nor does the French one.
+    assert upload(client,'orders').json()['unchanged']==upload(client,'orders',out.getvalue()).json()['unchanged']==2
+    rows[1][at['service_date']],rows[1][at['loading_length_mm']]='09/23/2026','2,4'
+    out=io.StringIO();csv.writer(out,delimiter=';',lineterminator='\r\n').writerows(rows)
+    refused=upload(client,'orders',out.getvalue())
+    assert refused.status_code==422 and [(e['row'],e['field']) for e in refused.json()['errors']]==[(2,'service_date'),(2,'loading_length_mm')]
 
 
 def test_api_field_errors_carry_translatable_wording(client):

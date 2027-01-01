@@ -2037,6 +2037,8 @@ export interface components {
              * @default false
              */
             numbered: boolean;
+            /** Weight In File */
+            weight_in_file?: string | null;
             /** Location Source */
             location_source?: ("FILE" | "ADDRESS" | "CUSTOMER" | "SAVED" | "NONE") | null;
             /** Customer Match */

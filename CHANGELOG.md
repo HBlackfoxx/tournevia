@@ -4,6 +4,27 @@ What changed for the people who use, install or build on Tournevia. Before 1.0, 
 minor version may change the API, the file formats or the settings; each entry says
 what an existing installation has to do.
 
+## Unreleased
+
+- **Imports read dates, times and weights as French spreadsheets write them.** A date
+  may be `23/09/2026`, always the day first; a time `08:30` or `8h30`, on the row's
+  service date in Paris, without the UTC offset; working hours `7h30-17h`; a number
+  `1 200`; and a delivery's weight `120,5`, rounded up to the next kilogram. The preview
+  shows the day in words and, beside a rounded weight, what the file says. What could be
+  read two ways is refused. So is a decimal in any other amount, with the unit it
+  expects: `1,2` under `volume_dm3` is usually 1.2 m³, and `3,00` under `height_mm` 3 m.
+  The formats documented until now are read as before.
+- **An import names every cell it cannot read at once**, instead of the first one of
+  each row, also on a row whose customer code is unknown.
+- **Entrances are checked one after another.** **Check one by one**, above the
+  deliveries to review, opens the first; **Confirm and next** confirms the entrance on
+  the map in one click and opens the next delivery, and **Skip** leaves it for later.
+  After an import for another day, **Review the imported points** opens that day and
+  names the file's other days.
+- **The entrance map opens at the point, close enough to read street names**, and keeps
+  the zoom you choose, from one delivery to the next and after you move a pin.
+- **API clients.** An import preview row has a new field, `weight_in_file`.
+
 ## 0.10.0 — 1 January 2027
 
 Corrections from a full review of 0.9.0: results that were wrong, went unnoticed or were

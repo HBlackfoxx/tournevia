@@ -5,7 +5,7 @@ import { weekSummary } from './availability';
 import { Icon } from './Brand';
 import { equipmentList } from './equipment';
 import columns from './csv-columns.json';
-import { formatNumber } from './format';
+import { dateTime, formatNumber, serviceDay } from './format';
 
 function PreviewValues({ data }: { data: OrderInput | VehicleSource }) {
   useLanguage();
@@ -17,8 +17,8 @@ function PreviewValues({ data }: { data: OrderInput | VehicleSource }) {
     ...((vehicle
       ? [[t('Weekly hours'), weekSummary(data.hours)]]
       : [
-          [t('Service window start'), data.time_window.start],
-          [t('Service window end'), data.time_window.end],
+          [t('Service window start'), dateTime(data.time_window.start)],
+          [t('Service window end'), dateTime(data.time_window.end)],
         ]) as [string, string][]),
     [t('Equipment'), equipmentList(vehicle ? data.skills : data.required_skills) || t('None')],
     [vehicle ? t('Capacity — weight (kg)') : t('Load — weight (kg)'), amounts.weight_kg],
@@ -44,7 +44,7 @@ function PreviewValues({ data }: { data: OrderInput | VehicleSource }) {
     );
   else
     fields.push(
-      [t('Service date'), data.service_date],
+      [t('Service date'), serviceDay(data.service_date)],
       [t('Address / entrance'), data.address],
       [t('Latitude'), data.location?.latitude ?? t('Unresolved')],
       [t('Longitude'), data.location?.longitude ?? t('Unresolved')],
@@ -212,8 +212,9 @@ export function ImportPanel({
 }: {
   kind: 'vehicles' | 'orders';
   onCommit: () => void;
-  /** Opens the deliveries with this filter: unreviewed points, or no point at all. */
-  onReview?: (filter: 'review' | 'missing') => void;
+  /** Opens the deliveries with this filter: unreviewed points, or no point at all. `days` are their service dates. */
+  /** `days`: the service dates of the deliveries still to check; `all`: those of the whole file. */
+  onReview?: (filter: 'review' | 'missing', days: string[], all: string[]) => void;
 }) {
   useLanguage();
   const [file, setFile] = useState<File | null>(null);
@@ -238,6 +239,15 @@ export function ImportPanel({
   ];
   const count = (source: Row['location_source']) =>
     result?.rows?.filter((r) => r.location_source === source).length ?? 0;
+  /** Goes to the imported deliveries that still need a point, or a review of it. */
+  function review(filter: 'review' | 'missing') {
+    const orders = (result?.rows ?? []).flatMap(({ data }) => ('service_date' in data ? [data] : []));
+    const waiting = orders.filter(({ location }) =>
+      filter === 'missing' ? !location : !!location && !location.reviewed,
+    );
+    const days = (list: typeof orders) => [...new Set(list.map((o) => o.service_date))].sort();
+    onReview?.(filter, days(waiting), days(orders));
+  }
   async function run(dry: boolean) {
     if (!file) return;
     setBusy(true);
@@ -456,11 +466,25 @@ export function ImportPanel({
                               )}
                             </td>
                             <td>
-                              {'time_window' in d
-                                ? `${d.time_window.start.slice(11, 16)}–${d.time_window.end.slice(11, 16)}`
-                                : weekSummary(d.hours)}
+                              {'time_window' in d ? (
+                                <>
+                                  {/* The day in words: a file that puts the month first shows it here. */}
+                                  <span className="import-day">{serviceDay(d.service_date)}</span>
+                                  {`${d.time_window.start.slice(11, 16)}–${d.time_window.end.slice(11, 16)}`}
+                                </>
+                              ) : (
+                                weekSummary(d.hours)
+                              )}
                             </td>
-                            <td>{('demand' in d ? d.demand : d.capacity).weight_kg} kg</td>
+                            <td className="import-weight">
+                              {('demand' in d ? d.demand : d.capacity).weight_kg}&nbsp;kg
+                              {row.weight_in_file && (
+                                <small className="import-rounded">
+                                  {/* Kept in one piece, to compare with the weight above. */}
+                                  {t('{0} in the file', row.weight_in_file.replace(/\s/g, '\u00a0'))}
+                                </small>
+                              )}
+                            </td>
                             <td>
                               <span
                                 className={`badge ${row.action === 'INSERT' ? 'ready' : row.action === 'UPDATE' ? 'attention' : ''}`}
@@ -514,11 +538,11 @@ export function ImportPanel({
               {result.committed && kind === 'orders' && onReview && (
                 <span className="actions">
                   {count('NONE') > 0 && (
-                    <button className="secondary" onClick={() => onReview('missing')}>
+                    <button className="secondary" onClick={() => review('missing')}>
                       {t('Place the missing points')}
                     </button>
                   )}
-                  <button onClick={() => onReview('review')}>{t('Review the imported points')}</button>
+                  <button onClick={() => review('review')}>{t('Review the imported points')}</button>
                 </span>
               )}
             </div>
@@ -536,6 +560,15 @@ export function ImportPanel({
                 )}
               </li>
             )}
+            <li>
+              {kind === 'orders'
+                ? t(
+                    'Write dates as 23/09/2026 or 2026-09-23, and times as 08:30 or 8h30: a time alone is on the row’s service date, in Paris. Weights may have decimals and are rounded up to the next kilogram.',
+                  )
+                : t(
+                    'Write working hours as 07:30-17:00 or 7h30-17h, and every amount as a whole number in the unit the column names.',
+                  )}
+            </li>
             <li>
               {kind === 'orders'
                 ? t(

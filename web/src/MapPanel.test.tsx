@@ -4,6 +4,10 @@ import { MapPanel, type MapPoint } from './MapPanel';
 const map = vi.hoisted(() => ({
   fail: true,
   load: null as null | (() => void),
+  zoomend: null as null | ((event: { own?: boolean }) => void),
+  click: null as null | ((event: unknown) => void),
+  options: null as null | { center: number[]; zoom: number },
+  zoom: 0,
   fitBounds: vi.fn(),
   easeTo: vi.fn(),
   pins: [] as HTMLElement[],
@@ -32,12 +36,18 @@ vi.mock('maplibre-gl', () => ({
     remove() {}
   },
   Map: class {
-    constructor() {
+    constructor(options: { center: number[]; zoom: number }) {
+      map.options = options;
       if (map.fail) throw new Error('WebGL unavailable');
     }
     addControl() {}
     on(event: string, handler: unknown) {
       if (event === 'load') map.load = handler as () => void;
+      if (event === 'zoomend') map.zoomend = handler as typeof map.zoomend;
+      if (event === 'click') map.click = handler as typeof map.click;
+    }
+    getZoom() {
+      return map.zoom;
     }
     fitBounds(...args: unknown[]) {
       map.fitBounds(...args);
@@ -128,6 +138,90 @@ it('fits and recenters only when points or the draft actually move, so users can
   view.rerender(panel([], { latitude: 48.86, longitude: 2.35, reviewed: false }));
   await settle();
   expect(map.easeTo).toHaveBeenCalledTimes(2);
+});
+
+it('opens at the point to check, at the zoom the person last chose, and says when it is drawn', async () => {
+  map.fail = false;
+  map.load = null;
+  map.easeTo.mockClear();
+  const zoom = { current: 16 },
+    shown = vi.fn();
+  const panel = (latitude: number) => (
+    <MapPanel
+      style="https://maps.example/style"
+      points={[]}
+      draft={{ latitude, longitude: 2.35, reviewed: false }}
+      zoom={zoom}
+      picking={false}
+      onPick={vi.fn()}
+      onSelect={vi.fn()}
+      onShown={shown}
+    />
+  );
+  const view = render(panel(48.85));
+  await waitFor(() => expect(map.load).not.toBeNull());
+  expect(map.options).toMatchObject({ center: [2.35, 48.85], zoom: 16 });
+  expect(shown).not.toHaveBeenCalled();
+  act(() => map.load!());
+  await waitFor(() => expect(shown).toHaveBeenCalledTimes(1));
+  // The map's own movements are not a choice; the person's are.
+  map.zoom = 12;
+  map.zoomend!({ own: true });
+  expect(zoom.current).toBe(16);
+  map.zoom = 18;
+  map.zoomend!({});
+  view.rerender(panel(48.86));
+  await waitFor(() => expect(map.easeTo).toHaveBeenCalledTimes(1));
+  expect(map.easeTo).toHaveBeenCalledWith(
+    { center: [2.35, 48.86], zoom: 18, duration: 0 },
+    { own: true }, // Said to the zoomend it causes.
+  );
+  view.unmount();
+  render(panel(48.87));
+  await waitFor(() => expect(map.options).toMatchObject({ center: [2.35, 48.87], zoom: 18 }));
+});
+it('keeps the zoom of entrances while the person looks around a map without a point', async () => {
+  map.fail = false;
+  map.load = null;
+  const zoom = { current: 16 },
+    onPick = vi.fn();
+  render(
+    <MapPanel
+      style="https://maps.example/style"
+      points={[]}
+      zoom={zoom}
+      picking
+      onPick={onPick}
+      onSelect={vi.fn()}
+    />,
+  );
+  await waitFor(() => expect(map.load).not.toBeNull());
+  expect(map.options).toMatchObject({ zoom: 11 });
+  const pick = () => map.click!({ lngLat: { lat: 48.85, wrap: () => ({ lng: 2.35 }) } });
+  map.zoom = 12;
+  map.zoomend!({});
+  pick();
+  expect(zoom.current).toBe(16);
+  map.zoom = 18;
+  pick();
+  expect(onPick).toHaveBeenCalledTimes(2);
+  expect(zoom.current).toBe(18);
+});
+it('does not keep a check waiting for a map that cannot be drawn', async () => {
+  map.fail = true;
+  const shown = vi.fn();
+  render(
+    <MapPanel
+      style="https://maps.example/style"
+      points={[]}
+      draft={{ latitude: 48.85, longitude: 2.35, reviewed: false }}
+      picking={false}
+      onPick={vi.fn()}
+      onSelect={vi.fn()}
+      onShown={shown}
+    />,
+  );
+  await waitFor(() => expect(shown).toHaveBeenCalledTimes(1));
 });
 
 it('labels pins with their route letter, keeps them out of the tab order and credits OpenStreetMap routes', async () => {

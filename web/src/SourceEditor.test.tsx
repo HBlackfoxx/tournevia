@@ -207,7 +207,7 @@ it('keeps focus in the editor when switching to the entrance review, so Escape s
     />,
   );
   fireEvent.click(screen.getByRole('button', { name: 'Show on map' }));
-  const dialog = screen.getByRole('dialog', { name: 'Record editor' });
+  const dialog = screen.getByRole('dialog', { name: /^Review delivery entrance/ });
   expect(dialog).toHaveFocus();
   fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
   expect(onClose).toHaveBeenCalled();

@@ -29,7 +29,7 @@ backend/app/
   db.py                      # Database setup
   accounts.py, auth.py       # Organizations, users and sessions
   fleet.py, records.py       # Depots and places, vehicles, deliveries, customers
-  imports.py, numbering.py   # CSV imports and delivery numbers
+  imports.py, cells.py, numbering.py   # CSV imports, how their cells are read, and delivery numbers
   jobs.py, edits.py          # Jobs, editable plans and finalization
   routing.py                 # Valhalla request/response adapter
   optimization.py            # VROOM mapping and bounded execution
