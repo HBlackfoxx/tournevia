@@ -30,6 +30,9 @@ Less typing between a French spreadsheet and a checked list of deliveries.
 - **A first start no longer fails on a slow disk.** The database could be reported ready
   while it was still preparing its files; setup then started too early and failed. Running
   the launcher again was enough to finish the installation.
+- **Starting without a launcher no longer stops while it builds.** The command
+  `docker compose up --build` built the same image twice at once, and Docker Desktop often
+  refused one of them with `already exists`. Running the command again was enough.
 
 ### Upgrading from 0.10.0
 
@@ -39,6 +42,8 @@ Less typing between a French spreadsheet and a checked list of deliveries.
   container, because its health check changed; the data stays in its volume.
 - **Going back to 0.10.0 needs no restore**: both versions use the same schema. Run the
   launcher with `--upgrade-image` and the 0.10.0 image, then from the 0.10.0 folder.
+  [Going back](deploy/RELEASE.md#go-back-to-the-previous-version) also says how without a
+  launcher.
 - **API clients.** A row of an import preview has a new field, `weight_in_file`: the weight
   as the file writes it when the import rounded it up, otherwise empty.
 

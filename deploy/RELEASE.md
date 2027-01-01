@@ -217,8 +217,19 @@ downgrades or an older image against a migrated database are safe.
 From 0.11.0 to 0.10.0, nothing needs restoring and no work is lost, because both versions
 use the same database schema: run the launcher of the installed version, from its folder,
 with `--upgrade-image` and the 0.10.0 image, then rerun the launcher from the 0.10.0 folder.
-This was run on a local installation on 1 January 2027, with fictional data. Between other
-versions, follow these steps.
+For an installation started by hand with Compose from a source folder, stop the services,
+move the source back and start again, with every overlay the installation runs with:
+
+```sh
+docker compose --env-file .env -f deploy/docker-compose.example.yml stop api worker
+git checkout v0.10.0
+docker compose --env-file .env -f deploy/docker-compose.example.yml up --build -d
+```
+
+If Docker answers `already exists` for `tournevia-app:local`, run the last command again:
+versions before 0.11.0 build that image twice at once. Both ways were run on a local
+installation on 1 January 2027, with fictional data. Between other versions, follow these
+steps.
 
 Work saved after the upgrade is not in the backup. The upgraded database is kept.
 Run these steps with the scripts of the **previous** version, from its folder:

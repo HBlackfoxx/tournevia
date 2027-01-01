@@ -56,6 +56,8 @@ services:
   setup:
     image: tournevia-app:local
     logging: *bounded-logging
+    # The only service that builds: the worker and the API run the same image, and Docker
+    # can refuse two builds that give it its name at the same moment.
     build:
       context: ..
       target: runtime
@@ -108,9 +110,6 @@ services:
   api:
     image: tournevia-app:local
     logging: *bounded-logging
-    build:
-      context: ..
-      target: runtime
     environment:
       <<: *app-environment
       BIND_HOST: "0.0.0.0"

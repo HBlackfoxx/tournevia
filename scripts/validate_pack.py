@@ -287,6 +287,7 @@ def main() -> None:
     require('pg_isready -h 127.0.0.1 ' in compose['services']['postgres']['healthcheck']['test'][1], 'The database must be checked over the network: setup would start during its first initialization')
     require(compose['services']['worker']['depends_on']['setup']['condition'] == 'service_completed_successfully', 'Worker must wait for setup')
     require(compose["services"]["api"]["image"] == compose["services"]["setup"]["image"], "API and setup must share the image")
+    require([name for name, service in compose["services"].items() if "build" in service] == ["setup"], "Only setup may build the shared image: Docker can refuse two builds with one name at once")
     require(compose["services"]["api"]["depends_on"]["setup"]["condition"] == "service_completed_successfully", "API must wait for migrations/provisioning")
     require(compose['services']['setup']['command'] == ['python','-m','app.setup_database'], 'Setup must separate role bootstrap from schema migration')
     for name in ['api','worker']:
