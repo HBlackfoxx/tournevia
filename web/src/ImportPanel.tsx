@@ -212,8 +212,10 @@ export function ImportPanel({
 }: {
   kind: 'vehicles' | 'orders';
   onCommit: () => void;
-  /** Opens the deliveries with this filter: unreviewed points, or no point at all. `days` are their service dates. */
-  /** `days`: the service dates of the deliveries still to check; `all`: those of the whole file. */
+  /**
+   * Opens the deliveries with this filter: unreviewed points, or no point at all. `days` are the service
+   * dates of those still to check, `all` those of the whole file.
+   */
   onReview?: (filter: 'review' | 'missing', days: string[], all: string[]) => void;
 }) {
   useLanguage();
