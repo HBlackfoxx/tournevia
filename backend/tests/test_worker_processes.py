@@ -34,8 +34,10 @@ def wait_for(check,seconds=15):
 
 
 def dead(pid):
-    path=Path(f'/proc/{pid}/stat')
-    return not path.exists() or path.read_text().split()[2]=='Z'
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().split()[2]=='Z'
+    except (FileNotFoundError,ProcessLookupError):  # Gone, possibly between opening and reading it.
+        return True
 
 
 @pytest.mark.parametrize('objective',['TRAVEL_TIME','MODELED_TRAVEL_COST'])
