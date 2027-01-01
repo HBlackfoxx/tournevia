@@ -214,6 +214,61 @@ describe('workspace connection', () => {
     },
   );
 
+  it.each([['is read'], ['cannot be read']])(
+    'forgets what the previous user left when another user signed in from another tab and the company %s',
+    async (company) => {
+      const normal = healthyFetch();
+      let user = 'planner-a',
+        reachable = true;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          if (url.endsWith('/session'))
+            return {
+              ok: true,
+              json: async () => ({
+                identity: {
+                  user_id: user,
+                  organization_id: 'company',
+                  username: user,
+                  display_name: user === 'planner-a' ? 'Planner A' : 'Planner B',
+                  role: 'planner',
+                },
+                csrf_token: `token-${user}`,
+                expires_at: '2026-09-23T18:00:00Z',
+              }),
+            };
+          if (url.endsWith('/configuration')) {
+            if (!reachable) throw new Error('offline');
+            return {
+              ok: true,
+              json: async () => ({
+                mode: 'shared',
+                data_kind: 'SYNTHETIC',
+                map_style_url: 'https://maps.example',
+              }),
+            };
+          }
+          return normal(url);
+        }),
+      );
+      render(<App />);
+      expect(await screen.findByText('Planner A')).toBeInTheDocument();
+      sessionStorage.setItem('vrp-edit:plan', 'retry-key');
+      // The same user keeps an unconfirmed submission.
+      fireEvent.click(screen.getByRole('button', { name: 'Check connection' }));
+      expect(await screen.findByText('Connected')).toBeInTheDocument();
+      expect(sessionStorage.getItem('vrp-edit:plan')).toBe('retry-key');
+      user = 'planner-b';
+      reachable = company === 'is read';
+      fireEvent.click(screen.getByRole('button', { name: 'Check connection' }));
+      if (reachable) expect(await screen.findByText('Planner B')).toBeInTheDocument();
+      else expect(await screen.findByRole('button', { name: 'Retry connection' })).toBeInTheDocument();
+      expect(screen.queryByText('Planner A')).not.toBeInTheDocument();
+      expect(sessionStorage.getItem('vrp-edit:plan')).toBeNull();
+    },
+  );
+
   it('calls health and readiness before displaying the depot and configurable style', async () => {
     const fetch = healthyFetch();
     vi.stubGlobal('fetch', fetch);

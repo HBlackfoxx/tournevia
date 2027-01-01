@@ -136,7 +136,8 @@ function initial(kind: Selection['kind'], day: string): Data {
   }
   return data;
 }
-/** An address without its case, accents, punctuation or spacing, as the server compares them. */
+/** An address without its case, accents, punctuation or spacing, as the server compares them (`address_key`):
+ *  only two numbers side by side stay apart. */
 const addressKey = (address: string) =>
   (
     address
@@ -144,7 +145,10 @@ const addressKey = (address: string) =>
       .replace(/\p{M}/gu, '')
       .toLowerCase()
       .match(/[\p{L}\p{N}_]+/gu) ?? []
-  ).join(' ');
+  )
+    .join(' ')
+    .replace(/ (?!\d)/g, '')
+    .replace(/(\D) /g, '$1');
 /** Whether the saved point may no longer be the right entrance: another address, or another customer. */
 function pointInDoubt(saved: Data, data: Data): boolean {
   if (!('address' in saved) || !('address' in data)) return false;

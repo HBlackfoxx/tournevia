@@ -97,6 +97,7 @@ export function Workspace({
   );
   // The plan the URL asks the planning view to open, and the plan it reports showing.
   const [requestedPlan, setRequestedPlan] = useState(initialRoute?.plan ?? null),
+    [planRequest, setPlanRequest] = useState(0),
     [shownPlan, setShownPlan] = useState<string | null>(null);
   const [actionsSlot, setActionsSlot] = useState<HTMLDivElement | null>(null);
   const [area, setArea] = useState<Area>(initialRoute?.area ?? 'planning'),
@@ -244,16 +245,17 @@ export function Workspace({
     else window.history.replaceState(null, '', hash);
     written.current = hash;
   }, [area, day, shownPlan]);
-  const guards = useRef({ leave, enter, area, day });
-  guards.current = { leave, enter, area, day };
+  const guards = useRef({ leave, enter, area, day, shownPlan });
+  guards.current = { leave, enter, area, day, shownPlan };
   useEffect(() => {
     // Back and Forward go through the same unsaved-work checks as the in-app controls.
     const onBack = () => {
       const hash = window.location.hash,
         route = readRoute(hash);
       if (!route) return;
-      const { leave: leaving, enter: entering, area: shown, day: current } = guards.current;
+      const { leave: leaving, enter: entering, area: shown, day: current, shownPlan: open } = guards.current;
       const otherDay = !!route.date && route.date !== current;
+      const otherPlan = !!route.plan && route.plan !== open;
       void leaving(
         () => {
           written.current = hash;
@@ -269,8 +271,9 @@ export function Workspace({
             setRouteDirty(false);
           }
           setRequestedPlan(route.plan ?? null);
+          setPlanRequest((n) => n + 1);
         },
-        otherDay || route.area !== 'planning'
+        otherDay || otherPlan || route.area !== 'planning'
           ? t('Discard unsaved route moves and leave this plan?')
           : undefined,
       ).then((left) => {
@@ -1232,6 +1235,7 @@ export function Workspace({
                   mapStyle={configuration.map_style_url}
                   view={area === 'saved' ? 'saved' : 'planning'}
                   requestedPlanId={requestedPlan}
+                  planRequest={planRequest}
                   sourceChanges={reload}
                   onPlanShown={setShownPlan}
                   onOpenPlan={() => setArea('planning')}

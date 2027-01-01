@@ -62,6 +62,18 @@ export function clearSessionData() {
     /* optional storage */
   }
 }
+/** Says whose session this tab now has. Another user may have signed in from another tab: what the previous one
+ *  left here (retry keys, unsaved moves) is then not theirs to see or send. */
+export function claimSessionData(record: SessionRecord) {
+  const user = record.identity.user_id ?? 'local-demo';
+  try {
+    if (sessionStorage.getItem('vrp-user') === user) return;
+    clearSessionData();
+    sessionStorage.setItem('vrp-user', user);
+  } catch {
+    /* optional storage */
+  }
+}
 /** The server ended this session (idle/absolute expiry or revocation). Retry keys and unsaved work stay in
  * place so the same user can sign in again and continue; another user's sign-in clears them. */
 export function sessionExpired() {

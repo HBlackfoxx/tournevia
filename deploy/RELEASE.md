@@ -197,12 +197,39 @@ health/account/planning checks before allowing users back in.
 
 For launcher-created workspaces, image selection is recorded in both
 `workspace.json` and `image.json` inside the private workspace directory; changing
-the launcher's `--image` alone does not upgrade an existing directory. Rerun the
-launcher with `--upgrade-image NEW_IMAGE`: it backs up the workspace, stops its
-API/worker, records the new and previous image in both files and starts setup
-first. Otherwise follow
+the launcher's `--image` alone does not upgrade an existing directory. Give the new
+image a new name, then run the launcher **of the installed version, from its folder**,
+with `--directory PRIVATE_PATH --upgrade-image NEW_IMAGE`: it backs up the workspace,
+stops its API/worker, records the new and previous image in both files and starts setup
+first. The backup command of a version only accepts that version's schema, so the new
+folder refuses to back up a database it has not migrated yet. Afterwards rerun the
+launcher from the new version's folder, and take every later backup from there.
+Otherwise follow
 [database roles, upgrades and recovery](README.md#database-roles-upgrades-and-recovery).
-If an upgrade fails, preserve that database for diagnosis. Restore the verified
-pre-upgrade backup into a new database and start the recorded previous image
-against that copy after checks. Do not assume schema downgrades or an older image
-against a migrated database are safe.
+If an upgrade fails, preserve that database for diagnosis. Do not assume schema
+downgrades or an older image against a migrated database are safe.
+
+### Go back to the previous version
+
+Work saved after the upgrade is not in the backup. The upgraded database is kept.
+Run these steps with the scripts of the **previous** version, from its folder:
+
+1. Restore the backup taken by the upgrade into a new database, and note the
+   `vrp_restore_...` name it prints:
+
+   ```sh
+   python scripts/database_backup.py --workspace PRIVATE_PATH restore PRIVATE_PATH/backups/before-upgrade-DATE.dump
+   ```
+
+2. Put the previous image back in two files of PRIVATE_PATH: in `image.json`, the `image`
+   of `setup`, `api` and `worker`; in `workspace.json`, the value of `image`. Its name is
+   the `previous_image` in `workspace.json`. **Do not skip this step:** the next one would
+   start the new version, whose setup migrates the restored copy again.
+3. Switch to the copy, with the launcher that started the installation (`start_local.py` or
+   `start_server.py`):
+
+   ```sh
+   python scripts/start_local.py --directory PRIVATE_PATH --cutover-to vrp_restore_...
+   ```
+
+4. Sign in, open a saved plan and run a calculation before you let users back in.

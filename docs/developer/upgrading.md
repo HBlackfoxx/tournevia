@@ -27,7 +27,7 @@ real-engine suite and the benchmarks, not only the ordinary tests.
 | VROOM | `deploy/Dockerfile.vroom` (tag and verified commit), [deploy/engines.json](../../deploy/engines.json) | no |
 | Valhalla | `deploy/engines.json` (`valhalla_image`, `valhalla_tag_file_sha256`), `deploy/docker-compose.routing.yml`, `deploy/valhalla-graph.lua` | no |
 | Road data (OpenStreetMap extract) | `deploy/engines.json` (source, date, size, SHA-256) | no |
-| Tournevia's own version | `backend/app/main.py`, `web/package.json` and its lock | — |
+| Tournevia's own version | `backend/app/main.py`, `web/package.json` and its lock, `README.md` (Status) | — |
 
 To find every copy of a pin before changing it, search the repository for the old value, for example
 `git grep -n "postgres:16-alpine"` or `git grep -n "1.14.0"`.
@@ -169,9 +169,9 @@ The same applies to the France extract under `extracts` in `engines.json`.
 
 ## Releasing a new Tournevia version
 
-1. Set the version in `backend/app/main.py` (`version=` of the FastAPI app) and `web/package.json`, then
-   run `npm install` in `web` so the lock file follows. Regenerate the contracts: the version appears in
-   `backend/openapi.json`.
+1. Set the version in `backend/app/main.py` (`version=` of the FastAPI app), `web/package.json` and the
+   Status section of `README.md`, then run `npm install` in `web` so the lock file follows. Regenerate the
+   contracts: the version appears in `backend/openapi.json`.
 2. Move what is under "Unreleased" in [CHANGELOG.md](../../CHANGELOG.md) into a section headed
    `## X.Y.Z — date`, with the migrations and the actions operators must take.
 3. Make the source kit with `python scripts/release.py pack --version X.Y.Z` from a clean, committed

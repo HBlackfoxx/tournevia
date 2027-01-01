@@ -303,7 +303,9 @@ def test_a_plan_names_the_active_deliveries_of_its_day_that_nobody_drives(databa
     first_orders, owner = compatible(inputs, 0, 2), inputs.organization_id
 
     def add(external_id, **changes):
-        data = OrderInput.model_validate({**inputs.orders[0].data.model_dump(mode='json'), 'external_id': external_id, **changes})
+        # Without equipment: the van, which has none, drives one of them.
+        data = OrderInput.model_validate({**inputs.orders[0].data.model_dump(mode='json'), 'required_skills': [],
+                                          'external_id': external_id, **changes})
         with Session(engine) as session, session.begin():
             row = write_record(session, owner, data)
             session.get(Order, row.id).data = data.model_dump(mode='json')  # Keeps its review, unlike a new point.

@@ -303,3 +303,36 @@ def test_a_reviewed_delivery_keeps_its_review_when_it_first_names_a_customer_at_
         order = client.put(f"/api/v1/orders/{order['id']}", json={**order['data'], 'instructions': 'Ring twice.'},
                            headers={**WRITE, 'If-Match': f'"{order["version"]}"'}).json()
         assert order['data']['location']['reviewed']  # also when it is saved again.
+
+
+def test_a_delivery_at_an_entrance_to_review_can_be_confirmed_by_itself(database):
+    with client_for(database) as client:
+        seed_orders(client)
+        row = reviewed_customer(client)
+        moved = client.put(f"/api/v1/customers/{row['id']}", json={**row['data'], 'address': '1 Place Fictive, 78000 Versailles'},
+                           headers={**WRITE, 'If-Match': f'"{row["version"]}"'}).json()
+        assert moved['data']['location']['reviewed'] is False
+        assert upload(client, file(('D-1', '', '', '', 'CLI-1')), dry=False).json()['committed']
+        order = next(o for o in client.get('/api/v1/orders', params={'service_date': DAY}).json() if o['data']['external_id'] == 'D-1')
+        assert order['data']['location'] == {**ENTRANCE, 'reviewed': False}
+        confirmed = client.put(f"/api/v1/orders/{order['id']}", json={**order['data'], 'location': {**ENTRANCE, 'reviewed': True}},
+                               headers={**WRITE, 'If-Match': f'"{order["version"]}"'}).json()
+        assert confirmed['data']['location']['reviewed'] is True
+        # The customer's entrance itself still waits for its review.
+        assert client.get('/api/v1/customers').json()[0]['data']['location']['reviewed'] is False
+
+
+def test_a_new_address_asks_for_a_review_even_at_the_entrance_of_the_customer_first_named(database):
+    with client_for(database) as client:
+        seed_orders(client)
+        reviewed_customer(client)
+        order = client.post('/api/v1/orders', json={**delivery(client, 'D-1'), 'address': '9 Rue Exemple, Paris',
+                                                    'location': {**ENTRANCE, 'reviewed': False}}, headers=WRITE).json()
+        order = client.put(f"/api/v1/orders/{order['id']}", json={**order['data'], 'location': {**ENTRANCE, 'reviewed': True}},
+                           headers={**WRITE, 'If-Match': '"1"'}).json()
+        assert order['data']['location']['reviewed'] is True
+        done = client.post('/api/v1/imports/orders?dry_run=false&update_existing=true', headers={**WRITE, 'Content-Type': 'text/csv'},
+                           content=file(('D-1', '1 Place Fictive, Versailles', str(ENTRANCE['latitude']), str(ENTRANCE['longitude']), 'CLI-1'))).json()
+        row = done['rows'][0]
+        assert 'REVIEW_AGAIN' in [w['code'] for w in row['warnings']] and row['data']['location']['reviewed'] is False
+        assert client.get(f"/api/v1/orders/{order['id']}").json()['data']['location'] == {**ENTRANCE, 'reviewed': False}

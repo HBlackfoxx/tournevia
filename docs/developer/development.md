@@ -31,7 +31,9 @@ creates a private workspace in `deploy/runtime/local-workspace` with generated s
 and the router running inside it, prints a one-time setup link, and serves the application on
 [localhost:8007](http://localhost:8007). Running it again resumes the same workspace. After changing the
 code, rebuild the image under a new tag and move the workspace to it with
-`python scripts/start_local.py --upgrade-image NEW_TAG`; the launcher backs up the database first.
+`python scripts/start_local.py --upgrade-image NEW_TAG`; the launcher backs up the database first. When
+your change adds a migration, run that command from a checkout of the previous revision with the workspace's
+`--directory`: a backup only accepts the schema of its own revision.
 [First route on your computer](../../deploy/README.md#first-route-on-your-computer) explains each step and
 the launcher's options.
 

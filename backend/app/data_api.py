@@ -445,8 +445,9 @@ def router(settings: Settings) -> APIRouter:
     async def import_data(kind: Kind, request: Request, response: Response, dry_run: bool = True,
                           update_existing: bool = Query(False, description=(
                               'Let a row for an existing identifier change that record; shown as UPDATE with its '
-                              'changed fields. A delivery row without coordinates keeps the saved point, which needs a '
-                              'new review when the row changes the address or the customer.')),
+                              'changed fields. A delivery row without coordinates keeps the saved point and its review '
+                              'while its address and customer stay the same. Otherwise it takes the entrance of the '
+                              'customer, the point found for the new address, or the saved point without its review.')),
                           versions: Annotated[str | None, Query(max_length=3000, pattern='^[0-9]{1,9}(,[0-9]{1,9})*$', description=(
                               'With dry_run=false, the `version` of every row of the preview in order, 0 for a new record, '
                               'separated by commas: the import is refused with 412 IMPORT_CHANGED when a record was changed, '

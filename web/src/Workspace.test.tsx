@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { it, expect, vi } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fixture from '../../backend/tests/fixtures/paris-ten.json';
-import type { Depot, Order, Vehicle } from './api';
+import type { Depot, Order, Plan, Vehicle } from './api';
 import { Workspace, readRoute, routeHash } from './Workspace';
 import { saved, savedVehicles, sourceResponse } from './test-server';
 
@@ -656,4 +656,148 @@ it('does not carry the plan named in the URL to another planning date', async ()
   fireEvent.change(screen.getByLabelText('Planning date'), { target: { value: '2026-09-24' } });
   await waitFor(() => expect(window.location.hash).toBe('#/planning?date=2026-09-24'));
   expect(reads.filter((path) => path.includes('/plans/3f0c1c1e-0000-4000-8000-00000000000a'))).toEqual([]);
+});
+
+describe('links to plans', () => {
+  const [P, Q] = ['3f0c1c1e-0000-4000-8000-00000000000a', '3f0c1c1e-0000-4000-8000-00000000000b'];
+  const at = (date: string, plan: string) => `#/planning?date=${date}&plan=${plan}`;
+  function planned(id: string, version: number): Plan {
+    const input = fixture as unknown as Plan['input_data'];
+    const stops = input.orders.slice(0, 2).map((o, i) => ({
+      order_id: o.id,
+      arrival: 29000 + i * 1000,
+      service_start: 29000 + i * 1000,
+      departure: 29500 + i * 1000,
+      load_after: [0, 0, 0, 0, 0],
+    }));
+    return {
+      id,
+      organization_id: input.organization_id,
+      version,
+      service_date: input.service_date,
+      created_at: '2026-09-23T08:00:00Z',
+      updated_at: '2026-09-23T08:00:00Z',
+      status: 'DRAFT',
+      validation: 'PASS',
+      active_job_id: null,
+      result_stale: false,
+      finalized_at: null,
+      edit_error: null,
+      sources_current: true,
+      changed_sources: [],
+      left_out: { count: 0, without_reviewed_point: 0, deliveries: [] },
+      has_previous_result: false,
+      input_data: input,
+      result: {
+        status: 'DRAFT',
+        data_kind: 'SYNTHETIC',
+        organization_id: input.organization_id,
+        objective: input.objective,
+        routing_policy: input.routing_policy,
+        dataset: 'Synthetic test fixture',
+        routes: [
+          {
+            vehicle_id: input.vehicles[0].id,
+            profile: input.vehicles[0].data.routing,
+            departure: 28800,
+            end: 33000,
+            stops,
+            legs: [],
+            distance_m: 1000,
+            driving_seconds: 1000,
+            waiting_seconds: 0,
+            service_seconds: 2000,
+            fixed_minor: 100,
+            distance_minor: 100,
+            time_minor: 100,
+            known_cost_minor: 300,
+          },
+        ],
+        unassigned: input.orders.slice(2).map((o) => ({ order_id: o.id, reason: 'SOLVER_UNASSIGNED' })),
+        validation: 'PASS',
+        blocking_issues: [],
+        operational_ready: false,
+        toll_cost_minor: null,
+        total_cost_minor: null,
+      },
+    } as unknown as Plan;
+  }
+  function open(hash: string) {
+    sessionStorage.clear();
+    window.history.replaceState(null, '', `/${hash}`);
+    const plans: Record<string, Plan> = { [P]: planned(P, 3), [Q]: planned(Q, 7) };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) => ({
+        ok: true,
+        json: async () => {
+          const plan = Object.keys(plans).find((id) => path.endsWith(`/plans/${id}`));
+          return plan
+            ? plans[plan]
+            : path.includes('/plans?')
+              ? Object.values(plans)
+              : path.includes('/depot')
+                ? fixture.depot
+                : path.includes('/system-status')
+                  ? {}
+                  : (sourceResponse(path, savedVehicles(fixture.vehicles), fixture.orders as Order[]) ?? []);
+        },
+      })),
+    );
+    render(
+      <Workspace
+        depot={fixture.depot as Depot}
+        configuration={{
+          mode: 'local_demo',
+          company_name: 'Demo',
+          data_kind: 'SYNTHETIC',
+          examples: false,
+          map_style_url: '',
+          safety_margin_minutes: 15,
+          travel_time_extra_percent: 0,
+        }}
+      />,
+    );
+  }
+  const follow = (hash: string) => {
+    window.history.pushState(null, '', `/${hash}`);
+    fireEvent.popState(window);
+  };
+
+  it('opens each link to a plan of the day, the first one again too', async () => {
+    open(at('2026-09-23', P));
+    expect(await screen.findByText(/version 3/)).toBeInTheDocument();
+    // Another plan opened inside the application: the address follows it.
+    fireEvent.click(screen.getByRole('button', { name: 'Saved plans' }));
+    fireEvent.click(await screen.findByTitle(Q));
+    expect(await screen.findByText(/version 7/)).toBeInTheDocument();
+    follow(at('2026-09-23', P));
+    expect(await screen.findByText(/version 3/)).toBeInTheDocument();
+    expect(screen.queryByText(/version 7/)).not.toBeInTheDocument();
+  });
+
+  it('asks before a link to another plan of the day discards unsaved moves', async () => {
+    open(at('2026-09-23', P));
+    await screen.findByText(/version 3/);
+    const moved = (fixture as unknown as Plan['input_data']).orders[2];
+    fireEvent.click(await screen.findByRole('button', { name: `Inspect ${moved.data.external_id}` }));
+    fireEvent.change(screen.getByLabelText('Destination vehicle'), {
+      target: { value: fixture.vehicles[0].id },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply stop move' }));
+    expect(screen.getByText(/Unsaved assignment/)).toBeInTheDocument();
+    follow(at('2026-09-23', Q));
+    const question = await screen.findByRole('alertdialog');
+    expect(question).toHaveTextContent('Discard unsaved route moves and leave this plan?');
+    expect(screen.queryByText(/version 7/)).not.toBeInTheDocument();
+    fireEvent.click(within(question).getByRole('button', { name: 'Discard moves' }));
+    expect(await screen.findByText(/version 7/)).toBeInTheDocument();
+  });
+
+  it('never shows the plan of one day under another date', async () => {
+    open(at('2026-09-24', P));
+    await waitFor(() => expect(window.location.hash).toBe('#/planning?date=2026-09-24'));
+    expect(screen.getByLabelText('Planning date')).toHaveValue('2026-09-24');
+    expect(screen.queryByText(/version 3/)).not.toBeInTheDocument();
+  });
 });

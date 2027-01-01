@@ -4965,11 +4965,11 @@
             "required": false,
             "schema": {
               "type": "boolean",
-              "description": "Let a row for an existing identifier change that record; shown as UPDATE with its changed fields. A delivery row without coordinates keeps the saved point, which needs a new review when the row changes the address or the customer.",
+              "description": "Let a row for an existing identifier change that record; shown as UPDATE with its changed fields. A delivery row without coordinates keeps the saved point and its review while its address and customer stay the same. Otherwise it takes the entrance of the customer, the point found for the new address, or the saved point without its review.",
               "default": false,
               "title": "Update Existing"
             },
-            "description": "Let a row for an existing identifier change that record; shown as UPDATE with its changed fields. A delivery row without coordinates keeps the saved point, which needs a new review when the row changes the address or the customer."
+            "description": "Let a row for an existing identifier change that record; shown as UPDATE with its changed fields. A delivery row without coordinates keeps the saved point and its review while its address and customer stay the same. Otherwise it takes the entrance of the customer, the point found for the new address, or the saved point without its review."
           },
           {
             "name": "versions",

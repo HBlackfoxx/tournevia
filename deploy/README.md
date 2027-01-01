@@ -112,15 +112,18 @@ rejected rather than silently upgrading. Test browser trust and actual routing
 on the target server before use. This certificate path has not been run on a VPS;
 the proxied path below has.
 
-To move an existing installation to a newly built image, let current work finish,
-then run `python3 scripts/start_server.py --directory PRIVATE_PATH --upgrade-image NEW_IMAGE`
-(`start_local.py` accepts the same option for local workspaces). The helper checks
+To move an existing installation to a newly built image, give that image a new name, let
+current work finish, then run, **from the folder of the installed version**,
+`python3 scripts/start_server.py --directory PRIVATE_PATH --upgrade-image NEW_IMAGE`
+(`start_local.py` accepts the same option for local workspaces). The new version's folder
+cannot do it when a migration separates the two versions: its backup command only accepts
+its own schema. Afterwards use the new version's folder, for scheduled backups too, with
+the routing graph copied into it. The helper checks
 the image exists, writes a backup to `PRIVATE_PATH/backups/before-upgrade-*.dump`
 (this needs the backend Python packages), stops API and worker, records the new
 and previous image, and starts the stack. Setup runs migrations before API and
 worker start; if it fails they stay stopped and the database is preserved. To back
-out, restore the backup into an isolated database and start the recorded previous
-image as described under [upgrade and backout](RELEASE.md#upgrade-and-backout).
+out, follow [go back to the previous version](RELEASE.md#go-back-to-the-previous-version).
 This flow was exercised locally from the 27 September image to the current one with
 a company workspace, records and a real calculation. On the VPS described under
 [behind an existing HTTPS proxy](#behind-an-existing-https-proxy) it upgraded the
@@ -356,9 +359,11 @@ on 31 December 2026 with 0.9.0, on Ubuntu 24.04 with Docker Desktop.
 Use three distinct role names and passwords. Runtime/migration passwords must be
 at least 20 characters. Keep `DB_NAME` equal to `POSTGRES_DB` and host `DB_USER` /
 `DB_PASSWORD` equal to the runtime values. The runtime role cannot create tables,
-temporary tables, schemas, roles or databases, truncate tables, delete source
-records, write the migration version or assume the migration role. It has an
-organization insert grant for first-use setup and an ID-column update grant for the company row lock. Organization
+temporary tables, schemas, roles or databases, truncate tables, write the migration
+version or assume the migration role. It deletes source records only through three
+database functions (`delete_orders`, `delete_depot` and `remove_examples`). On the
+company row it may insert at first-use setup and update only the ID, for the row lock,
+and the setting columns. Organization
 and user isolation still depend on application authorization; this is not row-level
 security. New tables require an explicit review of the grant list.
 
@@ -368,13 +373,15 @@ records while transferring ownership to the migration role. Do not reuse names
 belonging to unrelated applications. These permissions apply to this application
 database, not a general hardening policy for an existing PostgreSQL cluster.
 
-For an upgrade, let current work finish, take a backup, stop API/worker, build and
-start the stack. Keep them stopped if setup fails; correct the reported configuration
+For an upgrade, let current work finish, take a backup and stop API/worker with the
+installed version's source, then move the source to the new version, build and start the
+stack: the new version's backup command refuses the older schema. Keep them stopped if setup fails; correct the reported configuration
 or schema issue before retrying. Never downgrade or reset the volume as a routine fix.
 
 ```powershell
 .venv\Scripts\python scripts/database_backup.py backup
 docker compose --env-file .env -f deploy/docker-compose.example.yml stop api worker
+# Move the source to the new version here, for example: git checkout vX.Y.Z
 docker compose --env-file .env -f deploy/docker-compose.example.yml up --build -d
 ```
 
@@ -1063,7 +1070,9 @@ customer's name and address with `[erased]`, clears its instructions and entranc
 deactivates it, and erases every delivery that names it as `erase-order` does. It also
 deletes the plans and calculations with a copy of a delivery to that customer code, even
 if the delivery was deleted since or now names another customer, and works when only such
-copies remain. A plan of another customer's delivery that once had the same number stays.
+copies remain. A plan stays when its delivery with the same number names another customer
+code. When that delivery names no customer, the plan is deleted too, because the delivery
+may have been this customer's.
 `erase-user` replaces an account's sign-in name and display name, disables it and ends
 its sessions; it refuses to erase the last active administrator. Backups keep earlier
 copies until they are pruned, so set the backup retention within the agreed period.

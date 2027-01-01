@@ -211,9 +211,11 @@ def same_point(a: dict, b: dict) -> bool:
 
 
 def address_key(address: str) -> str:
-    """An address without its case, accents, punctuation or spacing."""
+    """An address without its case, accents, punctuation or spacing. Only two numbers side by side stay apart:
+    "Z.A. 12 bis" is "ZA 12bis", but "1 2 rue" is not "12 rue"."""
     plain = unicodedata.normalize('NFKD', address.casefold())
-    return ' '.join(re.findall(r'\w+', ''.join(c for c in plain if not unicodedata.combining(c))))
+    words = ' '.join(re.findall(r'\w+', ''.join(c for c in plain if not unicodedata.combining(c))))
+    return re.sub(r'(?<!\d) | (?!\d)', '', words)
 
 
 def same_address(a: str, b: str) -> bool:
@@ -277,9 +279,11 @@ def write_record(session: Session, owner: UUID, data: VehicleSource | OrderInput
                 value['location']['reviewed'] = False
         elif entrance and same_point(value['location'], entrance):
             stays = before.get('customer') == data.customer and old and same_point(value['location'], old)
-            # A delivery reviewed at this very point for this address keeps its own review.
-            kept = value['location']['reviewed'] and old['reviewed']
-            if at_customer or not (stays or left):
+            # The point stayed and the address became another one, which is not the customer's.
+            unmoved = old and same_point(value['location'], old) and not same_address(before['address'], value['address'])
+            # Still reviewed here: confirmed before, or just now, at this very point for this address.
+            kept = value['location']['reviewed']
+            if at_customer or not (stays or left or unmoved):
                 value['location']['reviewed'] = entrance['reviewed'] or kept
     if current is None:
         current = table(organization_id=owner, identifier=identifier(data), data=value, version=1)

@@ -68,6 +68,7 @@ export function PlanningPanel({
   mapStyle = 'https://tiles.openfreemap.org/styles/liberty',
   view = 'planning',
   requestedPlanId = null,
+  planRequest = 0,
   sourceChanges = 0,
   onPlanShown,
   onOpenPlan = () => {},
@@ -88,6 +89,8 @@ export function PlanningPanel({
   view?: 'planning' | 'saved';
   /** A plan to open (from the URL); reloading or going Back reopens it. */
   requestedPlanId?: string | null;
+  /** Grows with each request, so the same plan can be asked for again after another one was opened. */
+  planRequest?: number;
   /** Grows when saved records may have changed: the open plan then says again what concerns it. */
   sourceChanges?: number;
   /** Reports the plan shown for review, or null while preparing a calculation. */
@@ -130,7 +133,7 @@ export function PlanningPanel({
     if (!requestedPlanId) return;
     setSavedPlanId(requestedPlanId);
     setPreparing(false);
-  }, [requestedPlanId]);
+  }, [requestedPlanId, planRequest]);
   const [routeEditing, setRouteEditing] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [preparing, setPreparing] = useState(true);
@@ -220,7 +223,11 @@ export function PlanningPanel({
           ...(quiet ? { headers: background } : {}),
         });
         quiet = true;
-        if (alive) {
+        // An address that joins one day with a plan of another, as version 0.9.0 could leave: show the day.
+        if (alive && p.service_date && p.service_date !== day) {
+          setSavedPlanId(null);
+          setPreparing(true);
+        } else if (alive) {
           setPlan(p);
           if (lastPlan.current !== p.id) {
             lastPlan.current = p.id;

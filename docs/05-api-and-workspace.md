@@ -35,7 +35,7 @@ Compare selected source records before edits/finalization/export: what the plan 
 
 Return 202 for jobs, 201 for creates, 200 for successful reads/updates and 204 for logout. Errors contain a stable code, a safe explanation, optional field/row details and a request ID. Public job errors do not include subprocess stderr, credentials or uploaded data.
 
-Useful codes include `LOCATION_NOT_REVIEWED`, `SOURCE_CHANGED`, `PLAN_BUSY`, `UNSUPPORTED_MODEL`, `PROFILE_LIMIT`, `MATRIX_INVALID`, `ENGINE_TIMEOUT`, `WORKER_INTERRUPTED`, `VALIDATION_FAILED` and `UNASSIGNED_NOT_ACCEPTED`. A valid response with a connection not found is different from an engine outage. Evidence-based unassigned reasons are explained in [routing](04-routing-and-validation.md).
+Useful codes include `LOCATION_NOT_REVIEWED`, `SOURCE_CHANGED`, `PLAN_BUSY`, `MODEL_LIMIT`, `AREA_TOO_WIDE`, `ENGINE_TIMEOUT`, `JOB_TIMEOUT`, `WORKER_INTERRUPTED`, `VALIDATION_FAILED` and `UNASSIGNED_NOT_ACCEPTED`. A valid response with a connection not found is different from an engine outage. Evidence-based unassigned reasons are explained in [routing](04-routing-and-validation.md).
 
 Lists use limit/offset with stable ID ordering, default 50 and maximum 250. Orders require a service date; plans can filter by it. Do not add a generic query language or endpoint framework.
 

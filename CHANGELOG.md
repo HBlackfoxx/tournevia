@@ -13,7 +13,9 @@ lost.
   customer of a delivery, a customer or a depot without moving its pin clears its
   review, in the forms and in a CSV import. An import looks the new address up again,
   or takes the entrance of the customer the row now names, and says which points to
-  check.
+  check. Case, accents, punctuation and spacing do not make a new address.
+- **A delivery can be confirmed at its customer's entrance by itself**, also when that
+  entrance still waits for its review. The box used to come back unticked.
 - **Truck travel times are longer.** Trucks over 3.5 t were timed at up to 120 km/h on
   motorways; they are now planned at 90 km/h at most, and may take another road where a
   motorway no longer saves time. Expect earlier departures and longer days outside towns.
@@ -38,30 +40,46 @@ lost.
   preview. A row without a delivery number that repeats a saved delivery is pointed out,
   and one saved by somebody else after the preview stops the import.
 - **Unsaved moves survive the end of a session.** Signing in again as the same user
-  returns to them.
+  returns to them. When another user has signed in, from another tab too, the browser
+  forgets them.
 - **Changing the planning date no longer keeps the open plan on screen**, which could
   happen after a reload or an opened link: one day's routes under another day's date.
+- **A link always opens the plan it names**, and asks before it discards unsaved moves on
+  another plan of the same day.
 - **Erasure finds copies in saved plans** by delivery number and customer code, also for
   a delivery that was deleted or given to another customer.
 
 ### Upgrading from 0.9.0
 
+- **Which folder to use.** Build or pull the 0.10.0 image under a new name, never under the
+  name already in use. Then run the launcher **of the installed version, from its own
+  folder**, with `--upgrade-image NEW_IMAGE`: it takes the backup first, and each version
+  backs up only its own schema. By hand, run `database_backup.py backup` from the 0.9.0
+  source too. Afterwards use the 0.10.0 folder for everything, scheduled backups included:
+  the 0.9.0 backup command refuses the migrated database. See
+  [upgrade and backout](deploy/RELEASE.md#upgrade-and-backout).
 - **Database.** Migration `0018_travel_times` runs during setup. It adds two columns and
   gives plans whose last change had failed the state of their saved routes back. After it
-  runs, 0.9.0 cannot use the database: back up first.
+  runs, 0.9.0 cannot use the database: going back means restoring the backup, without the
+  work saved since. [Going back](deploy/RELEASE.md#go-back-to-the-previous-version) has the
+  steps.
 - **Saved plans** keep their travel times. A manual change of an older plan recalculates
   it with the 90 km/h limit (extra travel time applies only to new calculations) and can
   make a tight plan late; calculate the day again then.
 - **API clients.** Plans have new fields (`changed_sources`, `left_out`,
-  `has_previous_result`), and `input_data` has `travel_time_extra_percent`. After a failed
-  edit, `validation` is that of the saved result instead of `FAIL` and `result_stale` is
-  false: read `edit_error`. An update that changes the address or customer of a record
-  without moving its point returns `reviewed: false`; a second update confirms the point.
-  Import previews give each row a `version` and have three more warning codes
-  (`REVIEW_AGAIN`, `ALREADY_SAVED`, `CUSTOMER_ADDRESS_DIFFERS`). Failed jobs can report
-  `ENGINE_TIMEOUT` and `JOB_TIMEOUT` where they reported `ENGINE_FAILED`. New:
-  `PUT /api/v1/workspace/travel-time`, `POST /api/v1/plans/{id}/restore-previous` and the
-  optional `versions` of `POST /api/v1/imports/{kind}`.
+  `has_previous_result`); `input_data` and `GET /api/v1/configuration` have
+  `travel_time_extra_percent`. After a failed edit, `validation` is that of the saved
+  result instead of `FAIL` and `result_stale` is false: read `edit_error`. An update
+  that changes the address or customer of a record without moving its point returns
+  `reviewed: false`; a second update confirms the point. Import previews give each row a
+  `version` and have three more warning codes (`REVIEW_AGAIN`, `ALREADY_SAVED`,
+  `CUSTOMER_ADDRESS_DIFFERS`). Failed jobs can report `ENGINE_TIMEOUT` and `JOB_TIMEOUT`
+  where they reported `ENGINE_FAILED`. When the sources of a plan changed, `412
+  SOURCE_CHANGED` names up to ten of them in `identifiers`. New: `PUT
+  /api/v1/workspace/travel-time`; `POST /api/v1/plans/{id}/restore-previous`, which
+  answers `409 NO_PREVIOUS_RESULT` when there is nothing to go back to; and the optional
+  `versions` of `POST /api/v1/imports/{kind}`, with which an import answers `412
+  IMPORT_CHANGED` when a record changed since its preview.
 
 ## 0.9.0 — 18 December 2026
 

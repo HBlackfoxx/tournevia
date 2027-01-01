@@ -2,7 +2,15 @@ import { t, useLanguage } from './i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { components } from './api-types';
 import { Workspace } from './Workspace';
-import { api, ApiError, clearSessionData, sessionExpired, setSession, type SessionRecord } from './api';
+import {
+  api,
+  ApiError,
+  claimSessionData,
+  clearSessionData,
+  sessionExpired,
+  setSession,
+  type SessionRecord,
+} from './api';
 import { Login } from './AccountPanel';
 import { Onboarding } from './Onboarding';
 import { GuestLanguage, ThemeToggle } from './LanguageSettings';
@@ -104,6 +112,10 @@ export function App() {
         }
         const session = await api<SessionRecord>('session', { signal: controller.signal });
         if (!active) return;
+        claimSessionData(session);
+        // Somebody else signed in from another tab: the open workspace is not theirs, even if what follows fails.
+        if (current.current && current.current.session.identity.user_id !== session.identity.user_id)
+          setSnapshot(null);
         setSession(session);
         const [depot, configuration] = await Promise.all([
           get<Depot>('depot', controller.signal),

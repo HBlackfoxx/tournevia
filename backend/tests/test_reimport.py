@@ -11,7 +11,7 @@ from app.config import ROOT
 from app.edits import SOURCES_CHANGED_MESSAGE, source_change
 from app.jobs import Plan
 from app.planning import PlanningInput
-from app.records import DataError, Order, Versioned, delete_orders
+from app.records import DataError, Order, Versioned, delete_orders, same_address
 from test_edits import saved_plan
 from test_jobs import enqueue, seed
 from test_sources import WRITE, client  # noqa: F401  (fixture)
@@ -103,6 +103,14 @@ def test_an_address_corrected_by_a_reimport_asks_for_a_new_review_of_the_old_poi
     assert orders(client)['DEMO-ORDER-001']['data']['location']['reviewed'] is False
     # Said once: the address is now the saved one.
     assert notices(upload(client, 'orders', corrected).json()['rows'][0]) == []
+
+
+@pytest.mark.parametrize(('one', 'other', 'same'), [
+    ('Z.A. des Fictifs, Ivry', 'ZA des Fictifs Ivry', True), ('B.P. 12, Évry', 'BP12 EVRY', True),
+    ('12bis Rue Fictive', '12 bis, rue fictive', True), ("1 rue de l'Essai", '1 rue de l’Essai', True),
+    ('1 2 Rue Fictive', '12 Rue Fictive', False), ('1 Rue Fictive', '1 Place Fictive', False)])
+def test_two_ways_of_writing_an_address_are_the_same_address(one, other, same):
+    assert same_address(one, other) is same
 
 
 def test_the_address_of_a_delivery_customer_or_depot_changed_by_hand_asks_for_a_new_review(client):  # noqa: F811
