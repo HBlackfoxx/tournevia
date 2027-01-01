@@ -284,6 +284,7 @@ def main() -> None:
     require(compose['services']['worker']['image'] == compose['services']['api']['image'], 'Worker must share application image')
     require(compose['services']['worker']['command'] == ['python','-m','app.worker'], 'Worker command differs')
     require('ports' not in compose['services']['worker'], 'Worker must not expose ports')
+    require('pg_isready -h 127.0.0.1 ' in compose['services']['postgres']['healthcheck']['test'][1], 'The database must be checked over the network: setup would start during its first initialization')
     require(compose['services']['worker']['depends_on']['setup']['condition'] == 'service_completed_successfully', 'Worker must wait for setup')
     require(compose["services"]["api"]["image"] == compose["services"]["setup"]["image"], "API and setup must share the image")
     require(compose["services"]["api"]["depends_on"]["setup"]["condition"] == "service_completed_successfully", "API must wait for migrations/provisioning")
