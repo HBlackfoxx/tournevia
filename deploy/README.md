@@ -76,9 +76,10 @@ keeps its database, port and router. Useful options and messages:
 - **A workspace created before `--routing-config` existed**: rerun with
   `--routing-config region/valhalla.json` to add the router to it.
 - **Your own router on port 8002 of this computer**: leave out `--routing-config`. The
-  workspace reaches it at `host.docker.internal:8002`, which the launcher also maps on
-  Linux Docker Engine. [Build the local graphs](#build-the-local-graphs) starts such a
-  router, as the engine tests need.
+  workspace reaches it at `host.docker.internal:8002` with Docker Desktop.
+  [Build the local graphs](#build-the-local-graphs) starts such a router, as the engine
+  tests need. With Docker Engine on Linux, containers cannot reach a router published on
+  `127.0.0.1`, as that one is: use `--routing-config` there.
 - When a Docker command fails, the launcher shows its error message with the generated
   passwords blanked out, and names the Compose project, whose `docker compose -p
   PROJECT logs` show what each service reported.
@@ -1445,8 +1446,11 @@ docker run -d --restart unless-stopped --name tournevia-valhalla-france --memory
 Build inside a Docker volume on Windows and macOS: through a bind mount from the host
 the build's memory-mapped sorting was too slow to finish (no progress for 25 minutes),
 while in a volume the whole build took about 11 minutes with 8 threads and a 16 GB
-limit on a 32-CPU machine, producing 4.1 GB of tiles. On a Linux host a bind mount is
-fine. The extract is 5.1 GB; keep about 20 GB free for the build's temporary files.
+limit on a 32-CPU machine, producing 4.1 GB of tiles. On a Linux server, build into
+`deploy/runtime` (`-v "$PWD/deploy/runtime:/data"`) and give the launcher
+`--routing-config france/valhalla.json` with `ROUTING_MEMORY=8g`, instead of the last
+command: with Docker Engine, containers cannot reach a router published on `127.0.0.1`.
+The extract is 5.1 GB; keep about 20 GB free for the build's temporary files.
 `build_graph.py` refuses an extract whose SHA-256 differs from the pin unless
 `--accept-new-extract` is given; rerun the checks below and update the pin after a
 refresh. After the real-engine suite, the router held 6.1 GiB; allow 8 GB.
